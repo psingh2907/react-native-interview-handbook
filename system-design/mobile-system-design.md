@@ -1,107 +1,184 @@
 # Mobile System Design
 
-> **Scope:** How to approach a mobile-specific system design interview (a genuinely different discipline from backend system design), plus worked designs for the five prompts that show up most often: offline-first architecture, a chat app, an image feed with caching, a push notification pipeline, and an infinite-scroll feed.
->
-> **Sourcing note:** Grounded in live web research this session — primarily a detailed current (2026) mobile system design interview guide covering the standard 9-step approach framework and example Q&As, cross-referenced with mobile-specific chat/feed/caching design sources. Explanations, architectures, and worked answers below are written fresh for this repo, drawing on concepts already covered in `topics/networking/networking-offline.md` (offline-first, conflict resolution), `topics/node/nodejs-fundamentals.md` (BFF pattern), and `topics/performance/flatlist-performance.md` (virtualization) — this file focuses on composing those pieces into full system-design answers rather than re-deriving them.
+## Metadata
+
+- Difficulty: Advanced
+- Experience Level: 5–8 years
+- Last Updated: 2026-08-07
+- Source: Web-researched (2026 mobile system design interview guides) + practical knowledge. Builds on `topics/networking/`, `topics/node/`, `topics/performance/`. Full citations: `resources/curated-resources.md`.
 
 ---
 
-## 0. The general approach: how do you structure *any* mobile system design answer?
+## Q0. How do you structure *any* mobile system design answer?
 
-**Short Answer:** Clarify requirements and the user journey first (don't jump to architecture), estimate scale and connectivity conditions, sketch the high-level client-and-backend architecture, then deep-dive into whichever areas the prompt actually stresses — offline/sync, state management, push notifications, security, and performance are the recurring deep-dive categories — while narrating your reasoning out loud the whole time rather than silently drawing.
+### Short Answer
 
-**Deep Explanation:**
-The single biggest differentiator between a mobile system design answer and a generic backend one is that mobile system design layers real client-side complexity on top of the usual scalability/reliability concerns: unreliable and switching networks (LTE → Wi-Fi → offline mid-session), device memory/battery constraints, backgrounding/OS-imposed execution limits, and multiple platforms with different rules (see `topics/native-modules/native-modules.md` Q5 and the iOS/Android internals files for exactly this kind of platform divergence). A strong answer opens by clarifying scope before architecture: which platform(s), does it need to work offline, is real-time data involved, are push notifications critical — the same "define what before how" discipline that separates a structured answer from someone who jumps straight to boxes and arrows.
+Clarify requirements and user journey → estimate scale and connectivity conditions → sketch client + backend architecture → deep-dive wherever the prompt actually stresses (offline/sync, state, push, security, performance). Narrate reasoning out loud throughout.
 
-A rough back-of-envelope scale estimate (DAU × sessions × calls-per-session) is worth doing even approximately, because it justifies later architectural decisions out loud ("since we expect a 10x spike during live events, sync should use exponential backoff and graceful degradation" is a much stronger statement than asserting the same design choice with no stated reason). From there, a standard high-level sketch separates client-side layers (UI, networking, local cache, sync engine, push handler) from backend layers (API gateway/BFF, CDN, auth service, database, notification service) — and the deep-dive should follow wherever the interviewer's prompt actually points, rather than mechanically covering every layer at equal depth regardless of what's being tested.
+### Deep Explanation
 
-**Follow-up/Cross Questions:**
-- Why does opening with clarifying questions matter more in mobile system design than just being generically good interview practice?
-  *Short answer:* Mobile-specific requirements (offline support, real-time needs, platform target) change the correct architecture significantly enough that designing before clarifying risks building an elaborate answer to the wrong problem — e.g., a heavy real-time sync architecture is wasted complexity if the actual requirement never needed live updates.
-- What's a concrete example of using a scale estimate to justify a design decision, rather than just stating a number?
-  *Short answer:* Estimating that image uploads represent 5% of 50M DAU (2.5M uploads/day) with expected 10x spikes during peak events directly justifies choosing async upload processing with a queue and CDN-backed delivery rather than synchronous, direct-to-database image handling that wouldn't gracefully absorb that spike.
+- Mobile layers real client-side complexity onto normal system design: switching networks, device memory/battery limits, OS background execution limits, platform divergence.
+- Open by clarifying: which platforms, offline required, real-time needed, push critical — designing before clarifying risks an elaborate answer to the wrong problem.
+- A rough estimate (DAU × sessions × calls) justifies later decisions out loud: "10x spike during live events → sync needs backoff and graceful degradation."
+- Standard sketch: **client** (UI, networking, local cache, sync engine, push handler) + **backend** (API gateway/BFF, CDN, auth, DB, notification service).
 
----
+### Follow-up / Cross Questions
 
-## 1. Design an offline-first architecture for a mobile app (e.g., a task/note-taking app that must fully work with zero connectivity)
-
-**Short Answer:** Local storage (SQLite/WatermelonDB) is the source of truth the UI always reads from; every user action writes to that local store immediately and optimistically, while a write-ahead sync queue records pending operations to replay against the server once connectivity returns; a sync engine handles retries with exponential backoff, conflict detection via record versioning, and clear UI states (synced / syncing / offline with N pending) so the user always knows what state their data is actually in.
-
-**Deep Explanation:**
-This is the same architecture covered in depth in `topics/networking/networking-offline.md` Q2-Q3 — worth restating here specifically in "design this system end to end" form, since a system-design interview wants the full walkthrough, not just the definition. Walk through a concrete scenario out loud: a user creates a new task while offline. The app writes it to the local SQLite/WatermelonDB store immediately (this is what makes the UI feel instant and "just work" regardless of connectivity) and appends a corresponding "create task" operation to a local write-ahead queue with a client-generated temporary ID. When connectivity returns (detected via NetInfo, with the reachability caveats from the networking file's Q4), the sync engine drains the queue — sending queued operations to the server, replacing temporary IDs with server-assigned ones, and marking each operation complete only after a confirmed server response, using retries with exponential backoff for transient failures rather than either giving up immediately or hammering the server.
-
-Conflict resolution is the deep-dive interviewers most often push on: for simple, single-owner data, last-write-wins by timestamp is defensible; for anything a user would consider "their work" edited from multiple devices, field-level version comparison with automatic merge for non-overlapping changes and a manual-resolution prompt for genuine same-field conflicts is the more defensible senior answer (again, matching the networking file's Q3 in full). Two platform-specific wrinkles worth raising unprompted to signal depth: iOS's Background App Refresh limits and Android's Doze mode both restrict how reliably background sync can run without the app being actively open, meaning a robust design also needs a clear "sync on app foreground/resume" path as a fallback, not just background sync alone.
-
-**Follow-up/Cross Questions:**
-- Why does the sync queue need to store a client-generated temporary ID rather than waiting for a server-assigned ID before letting the user interact with the new record?
-  *Short answer:* Waiting for a server ID before the UI reflects the new record defeats the entire "app just works offline" promise — the temporary ID lets the UI treat the record as fully real and interactive immediately, with the swap to a server-confirmed ID happening transparently once sync succeeds.
-- How would you extend this design to support collaborative editing (two users editing the same task simultaneously), beyond simple last-write-wins?
-  *Short answer:* Move toward operational-transform or CRDT-based merge strategies that can combine concurrent edits without one silently overwriting the other — a meaningfully bigger engineering investment than field-level merge, justified only when genuine concurrent multi-user editing (not just multi-device single-user offline sync) is an actual requirement.
+- Why do clarifying questions matter more here than generically?
+  *Short answer:* Mobile-specific requirements (offline, real-time, platform) change the correct architecture enough that skipping them risks solving the wrong problem entirely.
+- Example of a scale estimate justifying a decision?
+  *Short answer:* 5% of 50M DAU uploading images (2.5M/day) with 10x event spikes justifies async queue-based upload processing over synchronous direct-to-DB handling.
 
 ---
 
-## 2. Design a real-time chat feature (like a simplified WhatsApp/Messenger core)
+## Q1. Design an offline-first architecture (e.g., a notes/task app that must fully work offline).
 
-**Short Answer:** A WebSocket connection (managed by a long-lived service layer, not tied to any screen's component lifecycle — per `topics/networking/networking-offline.md` Q5) carries real-time message delivery; messages are persisted both server-side (a message store, durable and queryable) and client-side (local database, for offline history and instant load); sent messages appear optimistically with a client-generated ID and a "sending" status, reconciled to "delivered"/"read" once server acknowledgment and read receipts arrive; offline message delivery is handled by the server queuing undelivered messages per-recipient and the client requesting a "since last seen" resync on reconnect.
+### Short Answer
 
-**Deep Explanation:**
-The core architectural pieces, walked through as an interviewer would want to see them assembled rather than listed independently: a **WebSocket server** maintains persistent connections per active user session; sending a message routes through that connection to a **message queue** (decoupling the sender's request from the (possibly slower, possibly offline-recipient) delivery path); a **message store** durably persists every message regardless of delivery status, which is what makes chat history reliably reconstructable rather than dependent on the real-time path having succeeded; a **user presence service** tracks who's currently connected, since a message to an offline recipient needs a different delivery path (queued, delivered on next connect, potentially also triggering a push notification per Q4) than a message to someone actively connected.
+Local DB is the source of truth the UI always reads from; every action writes locally and optimistically while a write-ahead queue records pending ops; a sync engine replays them on reconnect with backoff, version-based conflict detection, and explicit UI sync states.
 
-Observability deserves explicit mention in a strong answer: tracking message delivery latency, sync failures, and offline-queue depth/processing time are the metrics that actually reveal whether this system works in practice, not just in the happy-path design. On the mobile client side specifically, the optimistic-update-plus-reconciliation pattern (show the message instantly under a temporary ID, swap in server confirmation once acknowledged) is exactly the pattern from the networking file's websocket Q5, and the "resync since last seen" step on reconnect is the piece easiest to forget: a plain WebSocket reconnection has no memory of what was missed while disconnected, so the client needs to explicitly request anything sent by others during that gap using a last-seen message ID or timestamp as the resync anchor.
+### Deep Explanation
 
-**Follow-up/Cross Questions:**
-- Why is a durable message store necessary in addition to the WebSocket delivery path, rather than relying on WebSocket delivery alone?
-  *Short answer:* WebSocket delivery is inherently ephemeral and tied to an active connection — without independent durable storage, a message sent to an offline recipient (or during a connection drop) would simply be lost rather than recoverable once the recipient reconnects, and there'd be no way to reconstruct chat history at all.
-- How would you extend this design to support read receipts without a linear scan of message state on every request?
-  *Short answer:* Track a per-conversation "last read message ID/timestamp" per user rather than a per-message read flag for every recipient, letting read status be derived by comparing message timestamps against that single per-user marker instead of maintaining and querying individual read-state records per message per recipient.
+- Concrete walkthrough: user creates a task offline → written to SQLite/WatermelonDB immediately with a client temp ID → a "create task" op appended to the queue.
+- On reconnect (NetInfo, with the reachability caveats from `topics/networking/` Q4): drain the queue, swap temp IDs for server IDs, mark ops complete only on confirmed response, retry transient failures with exponential backoff.
+- Conflict resolution: last-write-wins for single-owner data; field-level version comparison with merge + manual prompt for genuine collisions.
+- Platform wrinkle worth raising unprompted: iOS Background App Refresh limits and Android Doze restrict background sync — you need a "sync on foreground" path as fallback.
 
----
+### Follow-up / Cross Questions
 
-## 3. Design an image feed (like an Instagram-style scrolling feed) with caching for fast loads and offline viewing
-
-**Short Answer:** Combine memory caching (fastest, but volatile — cleared on app restart/memory pressure) and disk caching (persists across app restarts, enables offline viewing of previously-loaded content) for images specifically, paired with pre-fetching upcoming feed images just ahead of scroll position, adaptive image format/resolution selection (serve appropriately-sized images per device rather than always full resolution), and a CDN in front of the actual image storage so requests are served from edge locations close to the user rather than a single origin.
-
-**Deep Explanation:**
-The layered caching strategy matters because each layer solves a different problem: memory cache (an in-process image cache, commonly via a library like FastImage on RN) makes re-scrolling back up through already-viewed content instant with zero network/disk I/O, but it's lost the moment the app is backgrounded long enough to be memory-reclaimed or force-quit. Disk cache persists across app restarts and is what actually enables "view previously loaded feed content while offline" — a real, expected feature for this kind of app, not just a performance nicety. Pre-fetching (loading images for the next several feed items before the user scrolls to them, based on scroll velocity/position) is what makes scrolling feel instant rather than showing a loading spinner per image as it enters the viewport — but has to be bounded (don't pre-fetch the entire remaining feed) to avoid wasting bandwidth on content the user may never actually reach.
-
-On the server/delivery side: serving adaptive formats (WebP/AVIF where supported) and appropriately-sized variants per device (a phone doesn't need a 4K source image scaled down client-side, wasting bandwidth and decode time) meaningfully reduces payload size — directly connecting to the mobile-specific "every KB matters more on a cellular connection" theme that runs through this repo's networking and BFF discussions. A CDN in front of image storage (rather than serving directly from origin/blob storage) reduces latency by serving from a geographically close edge location and absorbs load that would otherwise hit origin storage directly for every single image request across a large user base.
-
-**Follow-up/Cross Questions:**
-- Why is memory caching insufficient on its own for the "offline viewing of previously loaded content" requirement?
-  *Short answer:* Memory cache contents are lost when the app is backgrounded and reclaimed by the OS or force-quit — since that's a routine, frequent occurrence on mobile (not an edge case), only disk-persisted cache reliably survives long enough to still be available the next time the user opens the app without connectivity.
-- What's the risk of unbounded pre-fetching, and how would you bound it?
-  *Short answer:* Pre-fetching too far ahead wastes bandwidth and battery on content the user may scroll past without ever truly viewing (especially on a fast scroll-through), and can compete with in-viewport image loads for network priority — bounding it to a small fixed window ahead of current scroll position (e.g., the next 5-10 items) balances perceived smoothness against wasted fetches.
+- Why a client-generated temp ID rather than waiting for the server's?
+  *Short answer:* Waiting defeats the "works offline" promise — the temp ID makes the record immediately real and interactive, swapped transparently on sync.
+- How would you extend this for collaborative editing?
+  *Short answer:* Move to operational transforms or CRDTs that merge concurrent edits — a much larger investment, justified only for genuine multi-user concurrent editing.
 
 ---
 
-## 4. Design a push notification pipeline for a mobile app
+## Q2. Design a real-time chat feature.
 
-**Short Answer:** A backend notification service formats and queues messages, sent through the platform-specific gateways (APNs for iOS, FCM for Android) which handle actual device delivery; device tokens are registered per-install and must be tracked through their full lifecycle (issued, refreshed, revoked/expired); large broadcast notifications fan out through a pub-sub/message-queue layer rather than looping synchronously over millions of recipients; and because push delivery is fundamentally best-effort (no delivery guarantee from the OS-level push services), the design needs an in-app fallback for anything the user absolutely must see.
+### Short Answer
 
-**Deep Explanation:**
-The device token lifecycle is the detail that separates a surface-level answer from one that shows real experience: a device token can be reissued (app reinstall, OS-level token rotation), expire, or become invalid (user revoked notification permission, uninstalled the app) — a production notification service needs to handle delivery failures for stale tokens by removing them from its records rather than repeatedly attempting delivery to a dead token indefinitely, which both wastes resources and can affect the sending app's reputation with APNs/FCM if failure rates get too high.
+WebSocket in a long-lived service layer for delivery, a durable server-side message store plus a local DB for offline history, optimistic sends with temp IDs reconciled on ack, and offline delivery via server-side per-recipient queuing plus a "since last seen" resync on reconnect.
 
-For fan-out (a broadcast to a large user segment — a promotional notification, a breaking update), looping synchronously over millions of recipient tokens in the request path that triggered the notification doesn't scale and creates an unacceptably slow, fragile send path — routing through a message queue (Kafka, a cloud pub-sub service) decouples "decide to send this notification" from "actually deliver to N million tokens," letting delivery workers process the fan-out asynchronously and at a controlled rate. On the client side, the app's push handler needs to correctly branch on three distinct states depending on when the notification arrives: foreground (show an in-app alert, since the OS won't display its own system notification while the app is actively open), background (handle the tap-to-open deep link when the user later taps it), and killed/terminated (a cold launch triggered by tapping the notification, where the app needs to read the notification payload to know where to deep-link on that cold start). The explicit "delivery is best-effort" caveat matters because push notifications can silently fail to arrive for reasons outside the app's control (OS-level battery optimization deferring delivery, network conditions) — for anything truly critical (a security alert, a time-sensitive OTP), the design should include an in-app polling or badge-count fallback rather than relying on push as the sole delivery mechanism.
+### Deep Explanation
 
-**Follow-up/Cross Questions:**
-- Why does looping synchronously over recipient tokens in the triggering request fail to scale, specifically?
-  *Short answer:* The request that triggers the notification (an admin clicking "send," or a triggering event) would have to stay open and block until every single token's delivery attempt completes, which for a large recipient list means an unacceptably slow response and a request that's fragile to any individual delivery failure — a queue-based async fan-out decouples the trigger from the (much slower, much larger) actual delivery work.
-- What's the correct handling difference between a notification arriving while the app is in the foreground vs killed?
-  *Short answer:* A foreground arrival requires the app to manually render an in-app alert since the OS suppresses its own system notification UI for an actively-open app; a killed-state arrival instead triggers a cold app launch when tapped, requiring the app's startup logic to read the notification's payload to determine where to deep-link, since there's no already-running app instance to hand the event to directly.
+- Components: **WebSocket server** (persistent connections), **message queue** (decouples sender from possibly-offline recipient), **message store** (durable, makes history reconstructable), **presence service** (who's connected — an offline recipient needs a different path plus a push).
+- Client: optimistic append with temp ID + "sending" status → swap on server ack → "delivered"/"read" from receipts.
+- Easily forgotten: a reconnected socket has no memory of what was missed — request explicitly using a last-seen message ID or timestamp.
+- Observability: track delivery latency, sync failures, offline-queue depth.
+
+### Follow-up / Cross Questions
+
+- Why a durable message store in addition to WebSocket delivery?
+  *Short answer:* Socket delivery is ephemeral — without independent storage, a message to an offline recipient is simply lost, and history can't be reconstructed at all.
+- How do you support read receipts without per-message state per recipient?
+  *Short answer:* Track a per-conversation "last read message ID" per user and derive read status by comparing timestamps, instead of a read flag per message per recipient.
 
 ---
 
-## 5. Design an infinite-scroll feed for React Native specifically — what's the full architecture from network to render?
+## Q3. Design an image feed with caching for fast loads and offline viewing.
 
-**Short Answer:** A paginated API (cursor-based pagination, not offset-based, for consistent results as new items are added upstream) is queried by a data-fetching layer (React Query's `useInfiniteQuery` or equivalent) that manages page state and fetch-next triggers; a `FlatList` renders the virtualized result (only visible items plus a small buffer actually mounted, per `topics/performance/flatlist-performance.md`); a scroll-position-based trigger (React Native's `onEndReached`, conceptually equivalent to an Intersection Observer sentinel on web) fires the next page fetch with a lead margin before the user actually hits the bottom, so the next page is ready before they'd otherwise see a loading gap.
+### Short Answer
 
-**Deep Explanation:**
-Cursor-based pagination (`?after=<opaque_cursor>`) is worth explicitly preferring over offset-based (`?page=3&limit=20`) in this design, and explaining why: offset pagination breaks in a genuinely common real scenario for a live feed — if new items are inserted at the top between page 1 and page 2 requests, offset-based pagination shifts what "page 2" actually contains, producing duplicate or skipped items in the client's assembled list; cursor-based pagination (where each page's cursor points to "everything after this specific item," not "the Nth block of results") stays consistent regardless of insertions happening elsewhere in the feed during the scroll session.
+Layered memory cache (instant re-scroll, volatile) + disk cache (survives restarts, enables offline viewing), bounded pre-fetching ahead of scroll position, adaptive format/resolution per device, and a CDN in front of image storage.
 
-On the RN client side, this composes directly with content already in this repo: `FlatList`'s virtualization (`topics/performance/flatlist-performance.md`) ensures memory usage stays bounded regardless of how many pages have been loaded — only currently-visible items plus a small window are actually mounted as native views, even after fetching dozens of pages worth of data into the underlying array. `onEndReached` (fired when the user scrolls within `onEndReachedThreshold`'s configured distance of the list's end) triggers the next page fetch — tuning that threshold to fire early enough that the fetch completes before the user actually reaches the true end avoids a visible loading gap, but not so early that it triggers unnecessary fetches during fast, brief scroll gestures that don't represent genuine intent to keep scrolling. Image loading within each feed item ties directly into Q3's caching design — feed items scrolling into view should be pulling from the same memory/disk cache and pre-fetch pipeline, not independently re-fetching images already cached from a previous session.
+### Deep Explanation
 
-**Follow-up/Cross Questions:**
-- Why specifically does offset-based pagination break for a feed that receives new items while the user is actively scrolling, in a way cursor-based pagination doesn't?
-  *Short answer:* Offset pagination defines each page by position (e.g., "items 20-40"), so an insertion at the top of the feed shifts every subsequent item's position by one, causing "page 2" to now return an item already shown on page 1 (duplicate) or skip one that should have appeared; cursor pagination defines a page relative to a specific item's identity, which stays stable regardless of insertions elsewhere.
-- What's the tradeoff of setting `onEndReachedThreshold` very high (triggering the next fetch very early) vs very low?
-  *Short answer:* Too high risks triggering fetches during scroll gestures that don't represent real continued-scrolling intent (wasting requests/bandwidth on content the user might not actually reach), while too low risks the user visibly reaching the end of loaded content and seeing a loading gap before the next page arrives — tuning it is a balance informed by typical scroll velocity and actual fetch latency for that specific app.
+- Memory cache makes scrolling back up instant but is lost on background/kill — only disk cache delivers "view previously loaded content offline."
+- Pre-fetch the next few items based on scroll position, bounded — don't pre-fetch the whole feed and waste bandwidth on content never reached.
+- Serve WebP/AVIF and correctly-sized variants per device rather than scaling a 4K source client-side (wastes bandwidth, memory, decode time).
+- CDN reduces latency via edge delivery and absorbs load that would otherwise hit origin storage per request.
+
+### Follow-up / Cross Questions
+
+- Why is memory caching alone insufficient for offline viewing?
+  *Short answer:* It's lost whenever the OS reclaims the backgrounded app or the user force-quits — routine on mobile, so only disk cache survives to the next launch.
+- Risk of unbounded pre-fetching?
+  *Short answer:* Wasted bandwidth and battery on content the user scrolls past, plus competition with in-viewport loads — bound it to a small window ahead of scroll position.
+
+---
+
+## Q4. Design a push notification pipeline.
+
+### Short Answer
+
+A backend notification service formats and queues messages through APNs (iOS) / FCM (Android); device tokens are tracked through their full lifecycle; large broadcasts fan out via pub-sub rather than a synchronous loop; and because push is best-effort, critical content needs an in-app fallback.
+
+### Deep Explanation
+
+- Token lifecycle separates surface answers from experienced ones: tokens get reissued (reinstall, rotation), expire, or become invalid (permission revoked, uninstall). Delivery failures must prune dead tokens — repeatedly hitting them wastes resources and hurts sender reputation.
+- Fan-out: looping synchronously over millions of tokens in the triggering request doesn't scale — route through Kafka/pub-sub so workers deliver asynchronously at a controlled rate.
+- Client handling branches three ways: **foreground** (OS suppresses its banner — render in-app), **background** (handle the tap deep link), **killed** (cold launch reading the payload to know where to route).
+- Push delivery is not guaranteed — battery optimization or network conditions can silently defer it. Critical items need polling/badge fallback.
+
+### Follow-up / Cross Questions
+
+- Why doesn't synchronous fan-out scale?
+  *Short answer:* The triggering request would block until every token's delivery attempt completes and is fragile to any individual failure — a queue decouples the trigger from the much larger delivery work.
+- Foreground vs. killed handling difference?
+  *Short answer:* Foreground requires manually rendering an in-app alert since the OS suppresses its own; killed triggers a cold launch where startup logic must read the payload to route correctly.
+
+---
+
+## Q5. Design an infinite-scroll feed for React Native.
+
+### Short Answer
+
+Cursor-based pagination (not offset) → a data layer managing page state (`useInfiniteQuery` or equivalent) → `FlatList` virtualization → `onEndReached` with a lead threshold so the next page arrives before the user hits the bottom.
+
+### Deep Explanation
+
+- **Cursor over offset** is the detail to explain: offset pagination breaks when new items are inserted at the top mid-scroll — "page 2" shifts, producing duplicates or skips. Cursors point to "everything after this item," staying stable.
+- `FlatList` virtualization bounds memory regardless of how many pages have accumulated in the underlying array (`topics/performance/flatlist-performance.md`).
+- `onEndReachedThreshold` tuning: too early triggers wasted fetches on brief scroll gestures, too late shows a visible loading gap.
+- Image loading per row ties into Q3's cache — rows scrolling into view should hit the same memory/disk cache, not re-fetch.
+
+### Follow-up / Cross Questions
+
+- Why does offset pagination break for a live feed?
+  *Short answer:* It defines pages by position, so an insertion at the top shifts every item — "page 2" then repeats an already-shown item or skips one.
+- Tradeoff of a high vs. low `onEndReachedThreshold`?
+  *Short answer:* High triggers fetches on gestures that don't represent real intent to keep scrolling (wasted requests); low risks the user reaching the end before the next page arrives.
+
+---
+
+## Q6. Design the app architecture for a large-scale RN app with many teams.
+
+### Short Answer
+
+Feature-based modules with enforced boundaries: each feature exposes a public API (a navigator, hooks, maybe a provider) and hides everything else; the navigation graph is defined centrally but features register their own screens; cross-feature state flows through a thin shared layer, never direct imports.
+
+### Deep Explanation
+
+- Everyone says "feature folders" — interviewers want to hear how you *enforce* it: ESLint import restrictions, monorepo module boundaries, or codeowner-backed review.
+- The test of a good boundary: you can delete an entire feature folder and only break its navigation registration.
+- Shared layer options: an event bus, a global store slice, or context — chosen deliberately, not by accident of who imported whom first.
+- At sufficient scale this is where microfrontends/Module Federation enters (`topics/microfrontends/`) — but only with a measured independent-deployment need, not by default.
+
+### Follow-up / Cross Questions
+
+- How do you actually enforce module boundaries rather than just documenting them?
+  *Short answer:* ESLint import-restriction rules or monorepo package boundaries that make a cross-feature internal import a build failure, not a review comment.
+- What's the concrete test of a well-bounded feature?
+  *Short answer:* Deleting the feature folder breaks only its navigation registration — nothing else reached into its internals.
+
+---
+
+## Q7. How would you design for observability in a production mobile app?
+
+### Short Answer
+
+Crash reporting with symbolication (Sentry/Crashlytics), performance monitoring for cold start / TTI / dropped frames / slow API calls, custom event logging for silent failures, and trace IDs correlating client logs with backend logs — segmented by device, OS, and app version.
+
+### Deep Explanation
+
+- Measure *user-perceived* latency, not just backend response time — a fast API behind a slow render is still slow to the user.
+- Segmentation is what makes data actionable: "cold start regressed" is noise; "cold start regressed on Android 11 mid-range devices in v4.2" is a bug report.
+- Remote config / feature flags are part of observability tooling — they let you disable a broken feature without a store release.
+- ANR rate (Android) and hang rate (iOS) deserve explicit tracking alongside crash rate; they're often worse for retention than crashes.
+
+### Follow-up / Cross Questions
+
+- Why track ANR/hang rate separately from crashes?
+  *Short answer:* A frozen app often hurts retention more than a clean crash, and it won't appear in crash reporting at all.
+- What makes a metric actionable rather than noise?
+  *Short answer:* Segmentation by device class, OS version, and app version — an aggregate regression tells you nothing about where to look.

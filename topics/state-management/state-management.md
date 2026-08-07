@@ -1,90 +1,161 @@
 # State Management
 
-> **Scope:** Context vs Zustand vs Redux Toolkit vs MobX/Jotai/Recoil, React Query for server state, and — the actual point of this topic in an interview — how to reason about *which* to reach for instead of reciting API differences.
->
-> **Sourcing note:** Grounded in live web research this session — [Vincent Asscher's 2026 RN interview questions guide](https://dev.to/asscher/56-react-native-interview-questions-junior-to-senior-2026-234e) directly addresses "how do you manage global state" as a mid-level interview staple with a clear complexity-ladder framing; explanations below are written fresh for this repo and build on `topics/react/react-core-concepts.md` Q16 (Context vs state libraries), which covers the underlying Context re-render mechanics this file assumes.
+## Metadata
+
+- Difficulty: Intermediate
+- Experience Level: 3–6 years
+- Last Updated: 2026-08-07
+- Source: Web-researched (2026 RN interview guides) + practical knowledge. Full citations: `resources/curated-resources.md`.
 
 ---
 
-## 1. What's the actual decision framework for choosing a state management approach, rather than a fixed opinion on "the best one"?
+## Q1. What's the decision framework for choosing a state management approach?
 
-**Short Answer:** Pick the simplest tool that solves your actual problem, and let the problem's shape — not team habit or resume-building — drive the choice: React Context for small apps or infrequently-changing global values, Zustand for medium apps needing a lightweight global store with good performance, Redux Toolkit for large apps needing middleware/team conventions/time-travel debugging, and React Query/TanStack Query specifically for *server* state regardless of what you use for client state.
+### Short Answer
 
-**Deep Explanation:**
-This ladder isn't arbitrary complexity for complexity's sake — each rung solves a problem the previous one starts to strain under. Context's core limitation (every consumer re-renders on any value change, no selector mechanism — see `topics/react/react-core-concepts.md` Q16) is completely fine for a theme or auth-user value that rarely changes and has few consumers, and becomes a real bottleneck for frequently-updating, widely-consumed state. Zustand solves exactly that gap with selector-based subscriptions and a minimal API, without Redux's boilerplate or conceptual overhead — a reasonable default for most apps that have outgrown Context but don't need Redux's full feature set. Redux Toolkit earns its complexity once a team specifically needs middleware (logging, analytics side effects, saga-style async orchestration), enforced conventions across a large team, or time-travel debugging for genuinely complex state interactions.
+Simplest tool that solves the actual problem: Context for small apps / infrequently-changing globals, Zustand for medium apps needing a lightweight global store, Redux Toolkit for large apps needing middleware and conventions, React Query for *server* state regardless of what handles client state.
 
-The point worth making explicitly in an interview: server data (API responses) and client state (UI toggles, form values, navigation state) are fundamentally different problems with different correct tools. Server state has staleness, needs refetching, benefits from caching and deduplication — that's React Query/TanStack Query's job specifically, not Redux's or Zustand's, even though early-era Redux apps often (wrongly, in hindsight) tried to force server data through the same store as client state.
+### Deep Explanation
 
-**Follow-up/Cross Questions:**
-- What's a concrete symptom that a Context-based global state has outgrown Context and needs a real state library?
-  *Short answer:* Measurable, visible re-render churn across many unrelated consumers whenever any part of a large shared context value changes — profiling shows components re-rendering for state they don't even read, which selector-based subscriptions in Zustand/Redux would eliminate.
-- Why is putting server data into Redux/Zustand generally considered an anti-pattern today?
-  *Short answer:* Server data needs cache invalidation, background refetching, staleness tracking, and deduplication of concurrent requests — behavior a generic client-state store doesn't provide out of the box, requiring you to hand-build exactly what a dedicated server-state library like React Query already solves.
+- Each rung solves what the previous strains under — it's not complexity for its own sake.
+- Context's limit: every consumer re-renders on any value change, no selectors. Fine for theme/auth-user, a bottleneck for frequently-updating widely-consumed state.
+- Zustand fills that gap with selector subscriptions and a minimal API — a reasonable default past Context.
+- RTK earns its weight with middleware, enforced team conventions, and devtools.
+- Server data ≠ client state — staleness, refetching, and caching are React Query's job, not Redux's.
 
----
+### Follow-up / Cross Questions
 
-## 2. Walk through what actually happens with Zustand under the hood — why does it avoid the re-render problem Context has?
-
-**Short Answer:** Zustand stores are plain JS objects outside React's render tree, updated via a `set` function; components subscribe to a *slice* of that store via a selector function (`useStore(state => state.count)`), and Zustand only re-renders a given component when the specific slice it selected actually changes — not on every store update the way a Context consumer re-renders on every provider value change.
-
-**Deep Explanation:**
-`const useStore = create((set) => ({ count: 0, increment: () => set((s) => ({ count: s.count + 1 })) }))` creates a store completely outside React's component tree — it's just a JS closure holding state and an update function, with a thin React-binding hook (`useStore`) layered on top. When a component calls `useStore((state) => state.count)`, Zustand subscribes that component specifically to changes in the *result* of that selector, using a shallow-equality check by default — if `count` doesn't change, that component doesn't re-render, even if other unrelated fields in the same store update.
-
-This is the structural fix for Context's "every consumer re-renders on any change" limitation (`topics/react/react-core-concepts.md` Q16): Context has no concept of "subscribe to a slice," so every value change re-renders every consumer regardless of relevance, whereas Zustand's selector-subscription model means a component reading `state.count` genuinely doesn't care about, and doesn't re-render for, a change to `state.username` in the same store.
-
-**Follow-up/Cross Questions:**
-- What happens if a component's selector returns a new object/array literal every time instead of a primitive?
-  *Short answer:* Zustand's default shallow-equality check sees a new reference on every store update (even if the underlying values are identical), causing unnecessary re-renders — the fix is either selecting primitives directly, using a shallow-compare utility Zustand provides, or memoizing the derived object.
-- Is Zustand's store itself reactive the way React state is, or does it need the hook binding to trigger renders?
-  *Short answer:* The store itself is just a plain mutable object with a subscription mechanism — it has no inherent connection to React's rendering; the `useStore` hook is what bridges store changes to component re-renders via `useSyncExternalStore` internally.
+- Symptom that Context has been outgrown?
+  *Short answer:* Profiling shows many consumers re-rendering for state they don't even read whenever any part of a large context value changes.
+- Why is server data in Redux/Zustand an anti-pattern today?
+  *Short answer:* It needs invalidation, background refetching, staleness tracking, and request dedup — you'd hand-build exactly what React Query already provides.
 
 ---
 
-## 3. What does Redux Toolkit actually add on top of "plain Redux," and is the boilerplate reputation still deserved in 2026?
+## Q2. How does Zustand avoid Context's re-render problem?
 
-**Short Answer:** Redux Toolkit (RTK) is the current official, opinionated way to write Redux — it bundles `configureStore` (sensible defaults, DevTools wired in), `createSlice` (generates action creators and reducers together from one object, using Immer internally so you can write "mutating" reducer code that's actually producing immutable updates safely), and RTK Query (a built-in data-fetching/caching layer comparable to React Query). The old "Redux = massive boilerplate" reputation largely describes pre-RTK, hand-written action-type-constant-plus-switch-statement Redux, which RTK was specifically built to eliminate.
+### Short Answer
 
-**Deep Explanation:**
-Classic Redux required, per feature: string action type constants, action creator functions, a switch-statement reducer handling each type, and manual immutable update spreading (`{ ...state, count: state.count + 1 }`, worse for nested state). `createSlice({ name: 'counter', initialState, reducers: { increment: (state) => { state.count += 1 } } })` collapses all of that into one declaration — the reducer function can write `state.count += 1` directly (looks like mutation) because RTK uses Immer under the hood to translate that into a correct, safe immutable update, and both the action creator (`increment()`) and the reducer are generated from the same slice definition, eliminating the classic action-type/reducer-case duplication.
+The store is a plain JS object outside React's tree; components subscribe to a *slice* via a selector (`useStore(s => s.count)`), and only re-render when that specific slice changes — not on every store update.
 
-RTK Query specifically is worth knowing as a direct competitor to React Query for teams already committed to Redux — it provides the same caching/deduplication/background-refetching value for server state, generated from an API slice definition, integrated into the same Redux store and DevTools rather than living as a separate cache. The realistic 2026 framing for an interview: Redux's *reputation* for boilerplate is outdated for anyone actually using RTK (the now years-old official recommendation), but RTK still carries more conceptual overhead (actions, reducers, the store, middleware concepts) than Zustand's much flatter API — the choice between them is genuinely about whether a team needs RTK's structure/middleware/DevTools ecosystem, not about boilerplate anymore.
+### Deep Explanation
 
-**Follow-up/Cross Questions:**
-- How does `createSlice` let you write "mutating" code in a reducer when Redux fundamentally requires immutable state updates?
-  *Short answer:* RTK wraps reducer logic with Immer, which lets you write code that looks like direct mutation of a draft state object; Immer tracks those apparent mutations and produces a correctly new, immutable state object behind the scenes, without you having to manually spread/copy.
-- What's a reason a team might choose RTK Query over React Query despite both solving the same server-state problem?
-  *Short answer:* A team already fully invested in Redux for client state benefits from RTK Query's server-state cache living in the same store, using the same DevTools and middleware pipeline, rather than introducing a second, separate state-management mental model alongside Redux.
+- `create((set) => ({...}))` builds a closure holding state plus an update function, with a thin React binding (internally `useSyncExternalStore`).
+- Selector + shallow-equality check means a component reading `state.count` doesn't re-render when `state.username` changes.
+- This is the structural fix for Context's no-selector limitation.
+- Gotcha: a selector returning a fresh object/array literal defeats the shallow check — select primitives, or use the shallow-compare helper.
 
----
+### Follow-up / Cross Questions
 
-## 4. What's the difference between the "atomic" state model (Jotai/Recoil) and the "single store" model (Redux/Zustand)?
-
-**Short Answer:** Redux/Zustand centralize state in one (or a few) larger store objects that components select slices from. Jotai/Recoil model state as many small, independent "atoms," each an individually subscribable unit — a component using one atom only re-renders when that specific atom changes, with no need for manual selector functions to carve out a slice of a larger object, because the atom *is* already the smallest unit.
-
-**Deep Explanation:**
-`const countAtom = atom(0)` in Jotai defines a standalone piece of state; `const [count, setCount] = useAtom(countAtom)` in a component subscribes only to that atom. Compare this to Zustand, where you'd typically have one larger store object and use a selector (`useStore(s => s.count)`) to avoid subscribing to the whole thing — Jotai's model makes that granularity the default unit of state rather than something you opt into via selectors.
-
-This atomic model shines for state that's naturally composed of many independent, loosely-related pieces — form fields, widget-level UI state scattered across a large app — where a single centralized store would either become one giant object with awkward selector logic everywhere, or require manually splitting into many separate stores. It's a less natural fit for state with complex, tightly-coupled update logic that benefits from being reasoned about as one cohesive unit (the kind of case `useReducer`/Redux's centralized-reducer model handles well, per `topics/react/react-core-concepts.md` Q7). Recoil pioneered this pattern for React specifically but has seen its active development and community momentum decline relative to Jotai in recent years, worth knowing if asked to recommend one over the other today.
-
-**Follow-up/Cross Questions:**
-- Can atoms in Jotai depend on or derive from other atoms?
-  *Short answer:* Yes — Jotai supports derived/computed atoms (an atom whose value is computed from one or more other atoms), which automatically recompute and notify their own subscribers when their dependency atoms change, similar in spirit to a selector or computed property.
-- Why might tightly-coupled state with complex interdependent transitions be a worse fit for the atomic model than for `useReducer`/Redux?
-  *Short answer:* When several pieces of state must always change together consistently in response to one event, centralizing that transition logic in one reducer function keeps it auditable and testable as a single unit, whereas scattering the same logic across many independently-updating atoms risks the pieces drifting out of sync or requiring fragile cross-atom coordination.
+- What if a selector returns a new object every time?
+  *Short answer:* The default shallow check sees a new reference on every store update, causing unnecessary re-renders — select primitives or use a shallow-compare utility.
+- Is the store itself reactive without the hook?
+  *Short answer:* No — it's a plain object with a subscription mechanism; the hook bridges store changes to React re-renders.
 
 ---
 
-## 5. In a React Native app specifically (vs a web React app), does the "right" state management choice change at all?
+## Q3. What does Redux Toolkit add over classic Redux?
 
-**Short Answer:** The core decision framework (Q1) is the same, but two RN-specific factors matter more than they typically would on web: state persistence across app kills/restarts (most state libraries need an explicit persistence layer wired to AsyncStorage/MMKV, since there's no equivalent of a browser tab staying alive), and re-render cost on lower-end mobile hardware, which makes selector-based subscription models (Zustand, Jotai, RTK with reselect) a more consistently worthwhile investment than they might be on a powerful desktop browser.
+### Short Answer
 
-**Deep Explanation:**
-On web, a page reload is a common, expected reset point users tolerate; on mobile, an app being killed by the OS (backgrounded and reclaimed for memory, or force-closed) and relaunched needs to feel like resuming, not starting over, for most non-trivial apps — this makes persistence middleware (`redux-persist`, Zustand's `persist` middleware, both typically backed by AsyncStorage or the faster MMKV) a much more standard, expected part of the state management setup in RN than it usually is in a web SPA, where session-only state is often perfectly acceptable.
+`configureStore` (sane defaults + DevTools), `createSlice` (action creators + reducers from one object, using Immer so you can write "mutating" code safely), and RTK Query (a built-in server-state layer). The "Redux = boilerplate" reputation describes pre-RTK Redux.
 
-The performance angle: mobile devices, especially mid-range Android hardware, have meaningfully less headroom than a desktop browser for re-render churn — the same Context-re-renders-everything problem (`topics/react/react-core-concepts.md` Q16) that's a minor concern on a fast desktop can produce visibly janky scrolling or input lag on a budget Android phone. This tilts the practical calculus in RN toward reaching for selector-based state management sooner than a web team building the equivalent feature might, particularly for state that touches frequently-re-rendering surfaces like list items or animated screens.
+### Deep Explanation
 
-**Follow-up/Cross Questions:**
-- Why is MMKV often preferred over AsyncStorage specifically for state persistence middleware in RN?
-  *Short answer:* MMKV is a synchronous, native key-value store built for speed (backed by mmap'd memory rather than AsyncStorage's asynchronous bridge-crossing reads/writes), which matters for persistence middleware that needs to rehydrate state quickly on app launch without adding noticeable startup latency.
-- What's a concrete RN scenario where Context's re-render-everything behavior would be more noticeable than the equivalent on a web app?
-  *Short answer:* A Context value consumed by many rows in a long `FlatList` (e.g., a "selected items" set consumed by every row to determine its checkbox state) re-renders every visible row on any selection change — on constrained mobile hardware this can visibly drop scroll frame rate in a way the same pattern might not on a powerful desktop browser rendering a much shorter visible list.
+- Classic Redux needed per feature: action type constants, action creators, a switch reducer, manual immutable spreading.
+- `createSlice({name, initialState, reducers: {increment: (s) => { s.count += 1 }}})` collapses all of it — Immer translates the apparent mutation into a correct immutable update.
+- RTK Query is a direct React Query competitor for teams already on Redux — same cache/dedup/refetch value, integrated into the same store and DevTools.
+- Still more conceptual overhead than Zustand's flatter API — the choice is about needing that structure, not about boilerplate anymore.
+
+### Follow-up / Cross Questions
+
+- How can you write mutating code in a reducer if Redux requires immutability?
+  *Short answer:* RTK wraps reducers with Immer, which tracks apparent mutations on a draft and produces a correct new immutable state behind the scenes.
+- Why pick RTK Query over React Query?
+  *Short answer:* A team already invested in Redux keeps server state in the same store, DevTools, and middleware pipeline instead of adding a second state model.
+
+---
+
+## Q4. Atomic state (Jotai/Recoil) vs. single store (Redux/Zustand)?
+
+### Short Answer
+
+Single-store centralizes state and uses selectors to carve out slices. Atomic models state as many small independently-subscribable atoms — the atom *is* the smallest unit, so granularity is the default rather than something you opt into.
+
+### Deep Explanation
+
+- `const countAtom = atom(0)`; `useAtom(countAtom)` subscribes only to that atom.
+- Shines for state naturally composed of many independent pieces (form fields, scattered widget state) that would otherwise be one awkward giant object.
+- Less natural for tightly-coupled state with complex interdependent transitions — that's where a centralized reducer is easier to audit and test.
+- Jotai supports derived/computed atoms that recompute and notify subscribers when dependencies change. Recoil pioneered this but has lost momentum relative to Jotai.
+
+### Follow-up / Cross Questions
+
+- Can atoms derive from other atoms?
+  *Short answer:* Yes — derived atoms recompute automatically and notify their own subscribers when dependency atoms change.
+- Why is tightly-coupled state a worse fit for the atomic model?
+  *Short answer:* When several pieces must change together consistently, one reducer keeps that transition auditable; scattering it across atoms risks drift or fragile cross-atom coordination.
+
+---
+
+## Q5. Does the choice change in React Native specifically?
+
+### Short Answer
+
+Same framework, but two RN-specific factors weigh heavier: persistence across app kills (no browser tab staying alive), and re-render cost on low-end hardware — which makes selector-based libraries worth reaching for sooner than on web.
+
+### Deep Explanation
+
+- Mobile apps get killed by the OS routinely; users expect resuming, not restarting — so persistence middleware (`redux-persist`, Zustand's `persist`) backed by AsyncStorage or MMKV is standard, not optional.
+- MMKV is preferred for persistence: synchronous, mmap-backed, no async bridge round trip on rehydrate.
+- Mid-range Android has far less headroom for re-render churn — Context's re-render-everything behavior that's negligible on desktop can visibly drop scroll FPS.
+
+### Follow-up / Cross Questions
+
+- Why MMKV over AsyncStorage for persistence middleware?
+  *Short answer:* Synchronous, mmap-backed native storage — rehydrating state on launch without adding noticeable startup latency.
+- An RN scenario where Context's behavior is more painful than on web?
+  *Short answer:* A context consumed by every row in a long `FlatList` (e.g., a selected-items set) re-renders every visible row on any selection change, visibly dropping scroll FPS on constrained hardware.
+
+---
+
+## Q6. Where should server state, client state, and navigation state each live?
+
+### Short Answer
+
+Server state → React Query / RTK Query. Client/UI state → Context, Zustand, or Redux depending on scale. Navigation state → React Navigation owns it; don't duplicate it into your store.
+
+### Deep Explanation
+
+- The classic mistake is one global store holding all three — you end up hand-writing cache invalidation for server data and fighting React Navigation for route truth.
+- Navigation state duplicated into Redux drifts from the navigator's actual state and creates two sources of truth for "what screen am I on."
+- Form state is a fourth category — usually best kept local (`useState`/`react-hook-form`) rather than global, since it's transient and scoped to one screen.
+
+### Follow-up / Cross Questions
+
+- Why not mirror the current route into your global store?
+  *Short answer:* React Navigation already owns that state — mirroring creates two sources of truth that drift, especially with deep links and back-gestures.
+- Where does form state belong?
+  *Short answer:* Local to the screen (`useState` or `react-hook-form`) — it's transient and scoped, so globalizing it adds coupling with no benefit.
+
+---
+
+## Q7. How do you avoid unnecessary re-renders from state updates in a list-heavy screen?
+
+### Short Answer
+
+Subscribe as narrowly as possible (selectors, not whole-store reads), memoize row components, keep callbacks stable with `useCallback`, and push state that only one row cares about *into* that row rather than the parent.
+
+### Deep Explanation
+
+- Reading the entire store in a parent means every store change re-renders the whole list.
+- A row reading its own slice directly (rather than receiving it as a prop from a parent that re-renders) localizes the update to just that row.
+- Combine with `React.memo` on the row and a stable `renderItem`/`keyExtractor` — see `topics/performance/flatlist-performance.md` for the full list-specific treatment.
+- Measure before optimizing — profile which components actually re-render rather than memoizing everything preemptively.
+
+### Follow-up / Cross Questions
+
+- Why can moving a subscription *down* into a row improve performance?
+  *Short answer:* The update re-renders only that row instead of the parent and its entire rendered list.
+- What's the risk of memoizing everything preemptively?
+  *Short answer:* Comparison and cache overhead across many components with no measured benefit — profile first to find the components that actually re-render hot.

@@ -1,107 +1,202 @@
 # React Native Navigation
 
-> **Scope:** React Navigation vs Wix's react-native-navigation, deep linking, stack/tab/drawer tradeoffs, typed navigation, and where Expo Router fits into the 2026 landscape.
->
-> **Sourcing note:** Grounded in live web research this session — [Vincent Asscher's 2026 RN interview questions guide](https://dev.to/asscher/56-react-native-interview-questions-junior-to-senior-2026-234e), [LogRocket's React Navigation vs React Native Navigation comparison](https://blog.logrocket.com/react-navigation-vs-react-native-navigation/), and current (2026) Expo Router vs React Navigation writeups. Explanations and examples below are written fresh for this repo.
+## Metadata
+
+- Difficulty: Intermediate
+- Experience Level: 3–6 years
+- Last Updated: 2026-08-07
+- Source: Web-researched (2026 RN interview guides, LogRocket navigation comparison, Callstack's React Navigation posts) + practical knowledge. Full citations: `resources/curated-resources.md`.
 
 ---
 
-## 1. React Navigation vs Wix's react-native-navigation — what's the actual architectural difference, not just "which is more popular"?
+## Q1. React Navigation vs. Wix's react-native-navigation — architectural difference?
 
-**Short Answer:** React Navigation implements navigation *in JavaScript* — screens, transitions, and the navigation stack all live in the JS layer, rendered as regular RN components. react-native-navigation (Wix) implements navigation *natively* — each screen is a genuine native view controller/fragment managed by the OS's own navigation primitives, with JS only describing what to show. React Navigation is the default choice for most apps; a native-first alternative like Wix's only earns its complexity once a product has a measured, specific requirement that a pure-JS navigator can't satisfy.
+### Short Answer
 
-**Deep Explanation:**
-Because React Navigation's stack/tab/drawer are JS-rendered, transitions run through the same rendering pipeline as the rest of your app — which is exactly why performance tuning here overlaps heavily with general RN performance work (avoiding heavy screens blocking a transition, using `useNativeDriver`/Reanimated for the transition animations themselves). It's also why React Navigation is dramatically easier to customize deeply (fully custom transitions, fully custom tab bars) — you're just writing more RN components.
+React Navigation implements navigation *in JavaScript* — screens and transitions are RN components. Wix's implements it *natively* — each screen is a real native view controller/fragment. React Navigation is the default; native-first only earns its complexity with a measured, specific need.
 
-Wix's react-native-navigation delegates to `UINavigationController` on iOS and the Fragment/Activity navigation APIs on Android, so screen transitions get native-level smoothness essentially "for free" and for large apps with many screens, native navigation state management can reduce JS-thread overhead — but customization is inherently more constrained (you're working within what the native navigation primitive allows) and the library has historically had a steeper setup/maintenance cost. In 2026 the practical answer most teams land on: default to React Navigation (or Expo Router, see Q6) unless you have a specific, measured pain point — dropped frames during transitions on lower-end devices, or a product requirement for pixel-perfect native transition behavior — that a native-first navigator specifically solves.
+### Deep Explanation
 
-**Follow-up/Cross Questions:**
-- If React Navigation's transitions are JS-rendered, why don't they typically look janky compared to native navigation?
-  *Short answer:* Modern React Navigation versions drive transitions through the native driver / Reanimated so the actual animation runs on the UI thread rather than the JS thread, closing most of the perceptible gap even though the navigation *state* and screen composition are still JS-managed.
-- What's a concrete "measured pain point" that would justify switching to a native-first navigation library?
-  *Short answer:* Consistently dropped frames during screen transitions specifically traced to JS-thread contention during navigation (not general app slowness) on your actual target devices, after ruling out easier fixes like reducing what renders during the transition itself.
+- React Navigation: JS-rendered means far easier deep customization (custom transitions, custom tab bars) — you're just writing more RN components.
+- Wix's: delegates to `UINavigationController`/Fragment APIs — native-level transition smoothness for free, lower JS-thread overhead at scale, but constrained customization and steeper setup.
+- Modern React Navigation drives transitions through the native driver/Reanimated, so the animation runs on the UI thread even though navigation *state* is JS-managed — this closes most of the perceptible gap.
 
----
+### Follow-up / Cross Questions
 
-## 2. How does deep linking work in React Navigation, and what has to be configured manually?
-
-**Short Answer:** Deep linking maps external URLs (custom scheme like `myapp://`, or Universal Links/App Links for real `https://` URLs) to specific screens and params inside your navigation tree. React Navigation requires an explicit `linking` config object on `NavigationContainer` — a manual mapping from URL path patterns to screen names — that has to be kept in sync by hand as your navigation structure evolves; there's no automatic derivation from your screen structure the way file-based routing provides.
-
-**Deep Explanation:**
-The `linking` prop takes a `prefixes` array (the URL schemes/domains your app responds to) and a `config` object mapping route names to path patterns: `{ screens: { Profile: 'user/:id', Settings: 'settings' } }`. When the OS hands your app a URL (via a deep link tap, a Universal Link, or a cold launch from a link), React Navigation parses it against this config and dispatches the equivalent `navigate()` call with extracted params — `myapp://user/42` becomes navigating to the `Profile` screen with `{ id: '42' }`.
-
-The "manual and has to be maintained" caveat matters in an interview because it's a real, recurring maintenance cost: add a new nested navigator or rename a screen, and the `linking` config needs a matching update, or that route silently stops deep-linking correctly with no compile-time warning. This is precisely the gap file-based routers (Expo Router) are designed to close — there, the URL structure *is* the file structure, so there's no separate config to drift out of sync.
-
-**Follow-up/Cross Questions:**
-- What's the difference between a custom URL scheme (`myapp://`) and a Universal Link/App Link for deep linking purposes?
-  *Short answer:* A custom scheme only works if the app is already installed and the link is triggered from a context that understands custom schemes (another app, a QR code); Universal Links (iOS) / App Links (Android) use real `https://` URLs that work in any browser, falling back to a web page if the app isn't installed, and require domain verification (an `apple-app-site-association` / `assetlinks.json` file) to register.
-- What happens if the app receives a deep link while it's already running vs a cold start from a killed state?
-  *Short answer:* A running app receives the link via an event listener (`Linking.addEventListener`) and can navigate immediately from current state; a cold start requires reading the *initial* URL (`Linking.getInitialURL()`) and using it to construct the navigation state the app should mount into, which is a meaningfully different code path React Navigation's `linking` config handles for you but is worth understanding explicitly.
+- If transitions are JS-rendered, why don't they look janky?
+  *Short answer:* The animation itself runs on the UI thread via the native driver/Reanimated — only navigation state and screen composition stay in JS.
+- What measured pain point would justify switching to native-first?
+  *Short answer:* Consistently dropped frames during transitions traced specifically to JS-thread contention during navigation, after ruling out easier fixes like reducing what renders mid-transition.
 
 ---
 
-## 3. Stack, tab, and drawer navigators — what's the actual UX/architecture reasoning for choosing between them, not just "how do I configure one"?
+## Q2. How does deep linking work, and what must be configured manually?
 
-**Short Answer:** Stack navigators model a sequence of screens you can push/pop (detail views, wizards, drill-downs) and are the backbone almost every app needs somewhere. Tab navigators model parallel, persistent top-level sections a user jumps between without a "back" relationship (Home/Search/Profile). Drawer navigators are for secondary, less-frequently-accessed destinations that don't deserve permanent screen real estate (settings, account switching, legal pages) — and they're usually nested *inside* a stack or alongside tabs, not used as the sole top-level navigator.
+### Short Answer
 
-**Deep Explanation:**
-The interview-relevant nuance is that these aren't mutually exclusive — real apps nest them: a tab navigator at the root (Home/Search/Profile), each tab containing its own stack navigator (so pushing into a detail screen from Home doesn't affect the Search tab's stack), with a drawer possibly wrapping the whole thing for account-level actions. Getting this nesting wrong is a common real mistake: putting every screen in one flat stack loses the "persistent tab state" behavior users expect (switching tabs and coming back should preserve where you were, not reset), while over-nesting stacks inside stacks inside drawers adds needless complexity and back-button confusion.
+Maps external URLs (custom scheme `myapp://`, or Universal Links/App Links) to screens and params. React Navigation needs an explicit `linking` config on `NavigationContainer` — a manual URL-pattern-to-screen mapping you maintain by hand as the nav structure changes.
 
-The UX principle worth stating explicitly in an interview: navigator choice should follow the mental model, not convenience — if two screens are "different views of the same task," that's a stack (back makes sense). If they're "different top-level modes of the app," that's tabs (switching isn't "going back"). If it's "an occasional escape hatch a user rarely needs," that's a drawer (or even simpler, a modal/menu, since drawers themselves have fallen out of favor for anything beyond a handful of rarely-used items).
+### Deep Explanation
 
-**Follow-up/Cross Questions:**
-- Why does nesting a stack navigator inside each tab (rather than one flat stack under the tabs) matter for user experience specifically?
-  *Short answer:* It preserves each tab's own navigation history independently — switching from a Home tab three screens deep to the Search tab and back returns you to that same three-screens-deep Home state, rather than resetting or bleeding navigation state across unrelated tabs.
-- When would a drawer navigator genuinely be the wrong choice even for "occasional" destinations?
-  *Short answer:* When those destinations need to be reachable in one tap from anywhere (not buried behind a swipe/hamburger gesture many users don't discover), a persistent tab or a header button is usually a better-tested UX pattern than a drawer, which has measurably lower discoverability in mobile UX research.
+- `linking = { prefixes: ['myapp://'], config: { screens: { Profile: 'user/:id' } } }` — `myapp://user/42` navigates to `Profile` with `{id:'42'}`.
+- Maintenance cost is real: rename a screen or add a nested navigator and the config silently drifts, with no compile-time warning.
+- Cold start vs. running app are different code paths — `Linking.getInitialURL()` vs. an event listener.
+- This drift problem is exactly what file-based routing (Expo Router, Q6) eliminates.
 
----
+### Follow-up / Cross Questions
 
-## 4. How do you type navigation with TypeScript so `navigate()` calls and route params are checked at compile time?
-
-**Short Answer:** Define a `RootParamList` type mapping every route name to its expected params type (or `undefined` for no params), then either pass it as a generic to your navigator's screen options or — for the New Architecture-era recommended approach — use declaration merging to augment React Navigation's own `ReactNavigation.RootParamList` global interface, which makes every `useNavigation()`/`useRoute()` call in the app automatically typed without repeating the generic everywhere.
-
-**Deep Explanation:**
-`type RootStackParamList = { Home: undefined; Profile: { userId: string }; Settings: undefined };` describes the whole stack's shape. Passing this as `StackNavigationProp<RootStackParamList, 'Profile'>` or `RouteProp<RootStackParamList, 'Profile'>` types a specific screen's navigation prop and route params — `navigation.navigate('Profile', { userId: '42' })` is now checked: a typo'd route name, a missing required param, or a wrong param type all become compile errors instead of runtime `undefined` surprises deep in a `route.params.userId`.
-
-The declaration-merging approach (covered generally in `topics/typescript/typescript-fundamentals.md` Q9) is the more ergonomic version for larger apps: `declare global { namespace ReactNavigation { interface RootParamList extends RootStackParamList {} } }` in one file means every subsequent `useNavigation()` call anywhere in the codebase is automatically typed against `RootStackParamList` without needing to pass the generic explicitly at every call site — exactly the "augment a library's ambient types without touching its source" pattern that TypeScript file covers.
-
-**Follow-up/Cross Questions:**
-- What compile-time error do you get if you call `navigate('Profile')` without the required `userId` param, with proper typing set up?
-  *Short answer:* TypeScript flags it as missing the required argument for that route's params — `navigate('Profile', { userId: string })` is required by the `RootStackParamList` type, so omitting the second argument (or passing the wrong shape) fails to compile rather than crashing at runtime when `route.params.userId` turns out to be `undefined`.
-- Why is the global declaration-merging approach considered better for large apps than passing the generic parameter everywhere?
-  *Short answer:* It centralizes the param-list type in one place and makes every hook call automatically correctly typed without any per-call-site boilerplate, avoiding both repetition and the risk of a screen accidentally being typed against a stale or wrong param list generic.
+- Custom scheme vs. Universal/App Links?
+  *Short answer:* A custom scheme only works if the app is installed and the link is triggered from a scheme-aware context; Universal/App Links use real `https://` URLs that fall back to a web page, and require domain verification files.
+- Deep link while running vs. cold start from killed?
+  *Short answer:* Running → an event listener fires and you navigate from current state; cold start → read the *initial* URL and construct the navigation state the app mounts into.
 
 ---
 
-## 5. Explain the practical difference between `navigation.navigate()`, `navigation.push()`, and `navigation.replace()`.
+## Q3. Stack, tab, and drawer — what's the actual reasoning for each?
 
-**Short Answer:** `navigate()` goes to a screen if it's not already the top of the stack (or updates its params if it is) — it won't create a duplicate. `push()` always adds a new instance of the screen to the stack, even if one's already there (useful for the same screen type appearing multiple times, like drilling into nested comments). `replace()` swaps the current screen out for a new one without adding to the stack's history — the replaced screen isn't reachable via back.
+### Short Answer
 
-**Deep Explanation:**
-This distinction trips people up because `navigate()`'s "smart" behavior (don't duplicate, just update) is usually what you want for typical "go to this screen" actions, but it's the wrong choice the moment you genuinely need multiple stacked instances of the same screen type — a classic case is a comment thread where tapping a reply pushes another instance of the same `CommentDetail` screen, and `navigate()` would just re-focus the existing one instead of drilling deeper. `push()` is the explicit "I want a new instance regardless" tool for exactly that case.
+Stack models a push/pop sequence (detail views, wizards) — every app needs one somewhere. Tabs model parallel top-level sections with no "back" relationship. Drawer is for secondary, infrequently-accessed destinations — usually nested inside a stack/tabs, rarely the sole top-level navigator.
 
-`replace()` matters for flows where "back" shouldn't return to the screen you're leaving — the canonical example is a login screen: after successful auth, you `replace()` into the authenticated app's home screen rather than `navigate()`, so pressing back from home doesn't return the user to the login screen they just left (which would be a confusing, broken-feeling UX, and a real security consideration if the login screen shouldn't be re-reachable post-auth).
+### Deep Explanation
 
-**Follow-up/Cross Questions:**
-- Why is using `replace()` after a successful login considered a security-adjacent decision, not just a UX nicety?
-  *Short answer:* Leaving the login screen reachable via back after authenticating can expose stale form state, allow re-triggering an auth flow unexpectedly, or in the worst case let someone navigate back into a pre-auth state that doesn't correctly reflect the user's now-authenticated session.
-- What would happen if you used `push()` for every navigation action app-wide instead of the default `navigate()` behavior?
-  *Short answer:* The stack would grow unboundedly with duplicate screen instances every time a user revisits already-open screens, bloating memory usage and producing an unnaturally deep back-stack the user has to repeatedly press back through to actually leave a section of the app.
+- Real apps nest them: tabs at the root, each tab containing its own stack, possibly a drawer wrapping everything.
+- Getting nesting wrong is a common real mistake — one flat stack loses persistent per-tab state users expect.
+- UX principle: match the mental model. Same task, different depth → stack. Different top-level modes → tabs. Rare escape hatch → drawer (or a modal/menu, since drawers have low discoverability).
+
+### Follow-up / Cross Questions
+
+- Why nest a stack inside each tab instead of one flat stack under the tabs?
+  *Short answer:* Preserves each tab's independent history — switching away from a 3-deep Home tab and back returns to that same depth instead of resetting.
+- When is a drawer the wrong choice even for "occasional" destinations?
+  *Short answer:* When they need to be one tap from anywhere — a drawer buried behind a hamburger/swipe has measurably lower discoverability than a tab or header button.
 
 ---
 
-## 6. What is Expo Router, and how does it change the deep-linking/navigation config story compared to React Navigation directly?
+## Q4. How do you type navigation so `navigate()` calls and params are checked?
 
-**Short Answer:** Expo Router is a file-based routing layer built on top of React Navigation — your file structure under an `app/` directory *is* your navigation structure and your URL structure simultaneously, similar to Next.js's app router on the web. This eliminates the separate, manually-maintained `linking` config from Q2 entirely: deep linking, universal links, and even web routing (RN Web) are derived automatically from the same file tree that defines your screens.
+### Short Answer
 
-**Deep Explanation:**
-A file at `app/user/[id].tsx` automatically becomes both the `Profile`-equivalent screen *and* the route pattern `user/:id` for deep linking — there's no separate `linking` config object to keep in sync, because the routing configuration and the screen definition are the same artifact. This directly solves the maintenance-drift problem from Q2 (add a new nested route, and it's automatically deep-linkable, because the file's location *is* the deep link path).
+Define a `RootParamList` mapping route names to param types, then either pass it as a generic per screen, or (better for large apps) use declaration merging to augment `ReactNavigation.RootParamList` globally so every `useNavigation()`/`useRoute()` is typed automatically.
 
-The tradeoff worth being honest about in an interview: file-based routing is a different mental model that not every team wants to adopt (it changes how you think about organizing screens and layouts, via `_layout.tsx` files for nested navigators), and it ties you more tightly to Expo's tooling and conventions. Current guidance for most new React Native projects — especially Expo-based ones — leans toward starting with Expo Router specifically for this automatic deep-linking/web-parity benefit and reduced boilerplate, while projects with an existing large React Navigation codebase, or teams with a strong preference for explicit, code-based route configuration, reasonably stick with plain React Navigation.
+### Deep Explanation
 
-**Follow-up/Cross Questions:**
-- Does adopting Expo Router mean giving up React Navigation's underlying navigators (stack/tabs/drawer)?
-  *Short answer:* No — Expo Router is built directly on top of React Navigation's navigators; you're still getting stack/tab/drawer behavior underneath, just configured through file structure and `_layout.tsx` files instead of explicit navigator component trees.
-- What's a concrete case where a team would still choose plain React Navigation over Expo Router in 2026?
-  *Short answer:* A large existing app already built on explicit React Navigation configuration, where migrating to file-based routing would be a significant, low-value rewrite, or a team with strong conventions/tooling already built around code-based route definitions that a filesystem-driven model would disrupt.
+- `type RootStackParamList = { Home: undefined; Profile: { userId: string } }`.
+- Per-screen: `StackNavigationProp<RootStackParamList, 'Profile'>` / `RouteProp<...>`.
+- Global: `declare global { namespace ReactNavigation { interface RootParamList extends RootStackParamList {} } }` — no per-call-site generic needed anywhere.
+- React Navigation 8's typed hooks improved this further: passing a screen name to `useRoute`/`useNavigation` yields more specific types with fewer unsafe casts or bulky composite types.
+
+### Follow-up / Cross Questions
+
+- What error do you get calling `navigate('Profile')` without the required param?
+  *Short answer:* A compile error for the missing required argument, instead of a runtime crash when `route.params.userId` turns out `undefined`.
+- Why is global declaration merging better than per-screen generics in a large app?
+  *Short answer:* Centralizes the param list in one place and types every hook call automatically — no repetition, and no screen accidentally typed against a stale generic.
+
+---
+
+## Q5. `navigate()` vs. `push()` vs. `replace()`?
+
+### Short Answer
+
+`navigate()` goes to a screen if not already on top (updates params if it is) — won't duplicate. `push()` always adds a new instance. `replace()` swaps the current screen without adding history — the replaced screen isn't reachable via back.
+
+### Deep Explanation
+
+- `navigate()`'s no-duplicate behavior is wrong when you genuinely need stacked instances — e.g., drilling into nested comment threads, where `navigate()` would just refocus the existing screen.
+- `replace()` after login is the canonical use: back from home shouldn't return to the login screen.
+- `goBack()`, `popToTop()`, and `reset()` round out the set — `reset()` for wholesale state replacement (post-logout, deep-link entry).
+
+### Follow-up / Cross Questions
+
+- Why is `replace()` after login security-adjacent, not just UX?
+  *Short answer:* A reachable post-auth login screen can expose stale form state or let someone navigate back into a pre-auth state that misrepresents the session.
+- What if you used `push()` for everything?
+  *Short answer:* The stack grows unboundedly with duplicate instances, bloating memory and forcing the user through a needlessly deep back-stack.
+
+---
+
+## Q6. What is Expo Router, and how does it change the config story?
+
+### Short Answer
+
+File-based routing built on React Navigation — the file structure under `app/` *is* both your navigation structure and your URL structure. Eliminates the manually-maintained `linking` config from Q2 entirely.
+
+### Deep Explanation
+
+- `app/user/[id].tsx` is simultaneously the screen *and* the `user/:id` deep link route — no separate config to drift.
+- Nested navigators come from `_layout.tsx` files rather than explicit navigator component trees.
+- Also gives web parity (RN Web) from the same file tree.
+- Tradeoff: a different mental model, tighter coupling to Expo tooling — teams with a large existing React Navigation codebase reasonably stay put.
+
+### Follow-up / Cross Questions
+
+- Does Expo Router mean giving up stack/tab/drawer navigators?
+  *Short answer:* No — it's built on React Navigation's navigators; you configure them via file structure and `_layout.tsx` instead of component trees.
+- When would a team still choose plain React Navigation in 2026?
+  *Short answer:* A large existing app where migrating to file-based routing is a low-value rewrite, or a team with tooling built around code-based route definitions.
+
+---
+
+## Q7. How do you pass data between screens, and what shouldn't go in route params?
+
+### Short Answer
+
+`navigate('Screen', { id })` for small serializable values. Don't put large objects, functions, or non-serializable values in params — pass an ID and read the full object from your store/cache on the destination screen.
+
+### Deep Explanation
+
+- Params are held in navigation state, which can be serialized for state persistence and deep linking — non-serializable values break both and trigger a dev warning.
+- Passing a function as a param (a callback for the child to call) is a common anti-pattern — use a store, context, or `navigation.setParams`/an event instead.
+- Large objects in params bloat navigation state and duplicate the source of truth.
+
+### Follow-up / Cross Questions
+
+- Why does React Navigation warn about non-serializable params?
+  *Short answer:* They break state persistence and deep-link reconstruction, both of which require navigation state to be serializable.
+- How should a detail screen return a result to the screen that opened it?
+  *Short answer:* Update shared state (store/context) that the previous screen reads, or use `navigation.navigate` back with params — not by passing a callback function down as a param.
+
+---
+
+## Q8. What is the navigation lifecycle, and how does it differ from React's mount/unmount?
+
+### Short Answer
+
+A screen navigated *away* from typically stays mounted in the stack — so `useEffect` cleanup doesn't fire. Use `useFocusEffect` / the `focus` and `blur` events when you need "screen became visible / stopped being visible" behavior.
+
+### Deep Explanation
+
+- Pushing screen B over A does *not* unmount A — A's effects, timers, and subscriptions keep running.
+- This is a real bug source: a polling interval started in `useEffect(..., [])` keeps polling while the user is three screens deep.
+- `useFocusEffect(useCallback(() => { start(); return () => stop(); }, []))` ties the work to focus, not mount.
+- `useIsFocused()` is the boolean equivalent when you need conditional rendering rather than an effect.
+
+### Follow-up / Cross Questions
+
+- Why doesn't `useEffect`'s cleanup fire when you navigate away?
+  *Short answer:* The screen remains mounted in the navigator's stack — React never unmounts it, so cleanup doesn't run until it's actually popped.
+- Concrete bug this causes?
+  *Short answer:* A polling interval or video player started on mount keeps running (burning battery/data) while the user is on a completely different screen.
+
+---
+
+## Q9. How would you handle an auth flow's navigation structure?
+
+### Short Answer
+
+Conditionally render entirely different navigators based on auth state — an auth stack (Login/Signup) when logged out, the main app navigator when logged in — rather than navigating between them imperatively.
+
+### Deep Explanation
+
+- `{ isLoggedIn ? <AppStack /> : <AuthStack /> }` inside the `NavigationContainer`.
+- Switching the rendered navigator resets the stack automatically — no `replace()` gymnastics, and no chance of navigating "back" into the wrong flow.
+- A third state usually matters: a loading/splash state while restoring a persisted token, so you don't flash the login screen for an already-authenticated user.
+- Deep links arriving while logged out need to be held and replayed post-login.
+
+### Follow-up / Cross Questions
+
+- Why is conditionally rendering navigators better than `navigate()`ing between auth and app screens?
+  *Short answer:* Swapping the navigator discards the old stack entirely — no leftover history to accidentally go back into, and no manual reset logic.
+- What's the third state people forget?
+  *Short answer:* "Restoring session" — without it you flash the login screen before the persisted token is read, which looks broken.

@@ -1,111 +1,183 @@
 # Node.js for React Native Developers
 
-> **Scope:** Event loop internals, streams/backpressure, Express vs NestJS vs Fastify, JWT/OAuth auth, REST vs GraphQL, and — the section most directly relevant to an RN developer specifically — the Backend-for-Frontend (BFF) pattern, since RN devs are increasingly expected to reason about, and sometimes own, the API layer their app talks to.
->
-> **Sourcing note:** Grounded in live web research this session — general Node.js interview question sources for the fundamentals, plus a detailed current (2026) deep-dive specifically on the Node.js BFF pattern from [HireNodeJS](https://www.hirenodejs.com/blog/nodejs-backend-for-frontend-bff-2026), which frames the pattern explicitly around mobile client payload/latency problems. Explanations and examples below are written fresh for this repo, not copied from that source.
+## Metadata
+
+- Difficulty: Intermediate
+- Experience Level: 3–8 years
+- Last Updated: 2026-08-07
+- Source: Web-researched (2026 Node.js interview guides + a production BFF-pattern guide) & practical knowledge. Full citations: `resources/curated-resources.md`.
 
 ---
 
-## 1. Why is Node.js described as "non-blocking" and "event-driven," and what does the event loop actually do mechanically?
+## Q1. Why is Node.js "non-blocking" and "event-driven," and what does the event loop do?
 
-**Short Answer:** Node.js runs JavaScript on a single main thread but delegates I/O operations (file reads, network requests, DB queries) to the underlying system (via libuv's thread pool or OS-level async APIs), so that thread is never blocked waiting on I/O — it's free to keep processing other work. The event loop is the mechanism that, once the current synchronous code finishes, picks up completed I/O callbacks (and other queued work) and runs them, cycling through distinct phases (timers, pending callbacks, poll, check, close callbacks) each iteration.
+### Short Answer
 
-**Deep Explanation:**
-This is the same fundamental model as the JS event loop covered in `topics/javascript/javascript-fundamentals.md` and `topics/javascript/js-output-based-questions.md` Q6-Q7 (microtasks vs macrotasks), applied to a server runtime instead of a browser. `fs.readFile('file.txt', callback)` doesn't block the main thread waiting for disk I/O — Node hands the actual read operation off (to libuv's thread pool, since file I/O isn't natively async at the OS level on all platforms) and immediately returns control, letting the event loop continue processing other incoming requests. Once the read completes, its callback gets queued and the event loop picks it up in the appropriate phase.
+JS runs on a single main thread, but I/O is delegated to the OS or libuv's thread pool so that thread is never blocked waiting. The event loop picks up completed callbacks once the stack is empty, cycling through phases: timers, pending callbacks, poll, check, close.
 
-The phase structure matters for genuinely subtle interview questions: the **poll** phase is where most I/O callbacks fire and where Node will wait for new events if nothing else is scheduled; the **check** phase is specifically for `setImmediate()` callbacks; **timers** handles `setTimeout`/`setInterval` callbacks whose delay has elapsed. A commonly-tested gotcha: `setTimeout(fn, 0)` and `setImmediate(fn)` have unspecified relative ordering when called from the main module (depends on timing precision), but inside an I/O callback, `setImmediate()` is *always* guaranteed to fire before any `setTimeout(fn, 0)` scheduled in that same callback, because the poll phase (where the I/O callback runs) proceeds to the check phase (`setImmediate`) before cycling back to timers.
+### Deep Explanation
 
-**Follow-up/Cross Questions:**
-- Why does file I/O need the thread pool while network I/O typically doesn't?
-  *Short answer:* Most operating systems provide genuinely async, non-blocking APIs for network sockets that libuv can use directly without extra threads, but filesystem APIs on many platforms are fundamentally blocking at the OS level, so libuv simulates async behavior for file I/O by dispatching it to its own background thread pool.
-- Why is `setImmediate()` guaranteed to run before a `setTimeout(fn, 0)` scheduled inside the same I/O callback, specifically?
-  *Short answer:* An I/O callback executes during the poll phase, and the event loop's phase order proceeds from poll directly to the check phase (where `setImmediate` callbacks run) before cycling back around to the timers phase on the next iteration — so a `setImmediate` scheduled from inside that I/O callback gets priority purely due to phase ordering, not any inherent priority difference between the two APIs.
+- Same model as the browser event loop (`topics/javascript/javascript-fundamentals.md` Q2), applied to a server runtime.
+- `fs.readFile(path, cb)` hands the read off and returns immediately — the loop keeps serving other requests until the callback is queued.
+- Phase detail that gets tested: **poll** handles most I/O callbacks; **check** runs `setImmediate`; **timers** runs elapsed `setTimeout`/`setInterval`.
+- Gotcha: `setTimeout(fn,0)` vs. `setImmediate(fn)` ordering is unspecified from the main module, but *inside an I/O callback* `setImmediate` always wins — poll proceeds to check before cycling back to timers.
 
----
+### Follow-up / Cross Questions
 
-## 2. What are streams, and what specifically is "backpressure," and how do you handle it?
-
-**Short Answer:** Streams let you process data (file contents, HTTP request/response bodies, network sockets) incrementally, in chunks, rather than loading the entire payload into memory at once — essential for large files or long-lived connections. Backpressure is what happens when a writable destination can't consume data as fast as a readable source is producing it; without handling it, unconsumed data buffers in memory indefinitely, which can crash the process on large enough transfers. The fix is either manually pausing/resuming the readable stream based on the writable's internal buffer state, or — the standard, safer approach — using `.pipe()` or `stream.pipeline()`, which handle this coordination automatically.
-
-**Deep Explanation:**
-Reading an entire large file into a `Buffer` with `fs.readFile` before processing it means holding the whole thing in memory at once — fine for a small config file, potentially catastrophic for a multi-gigabyte upload. `fs.createReadStream` instead emits the file's contents in manageable chunks as `'data'` events, letting you process (or forward) each chunk without ever holding the full payload in memory simultaneously.
-
-Backpressure specifically arises when the write side is slower than the read side — say, streaming a large file to a slow network client. If the readable stream just kept emitting data regardless of whether the writable destination had actually finished writing the previous chunk, Node would buffer the unconsumed data internally, and for a fast-enough mismatch (or a very large file with a slow client), that buffer grows unboundedly and can exhaust available memory. `writable.write(chunk)` returns `false` when its internal buffer has exceeded a configured threshold, signaling the producer to pause; the writable later emits a `'drain'` event once it's ready for more. Manually wiring this correctly (`readable.pause()` on `false`, `readable.resume()` on `'drain'`) is real, easy-to-get-wrong bookkeeping — which is exactly why `.pipe(destination)` and the more modern `stream.pipeline(source, ...transforms, destination, callback)` exist: they implement this pause/resume coordination (and proper error propagation/cleanup, which `.pipe()` alone historically handled poorly) automatically, and are the standard recommended way to connect streams in production code rather than hand-rolling the backpressure logic.
-
-**Follow-up/Cross Questions:**
-- What's the concrete failure mode of ignoring backpressure entirely and just writing data as fast as it's read?
-  *Short answer:* Unconsumed data accumulates in the writable stream's internal buffer faster than it can be flushed, growing memory usage without bound for a large enough or slow enough transfer, which can eventually crash the process with an out-of-memory error.
-- Why is `stream.pipeline()` generally recommended over plain `.pipe()` in modern Node.js code?
-  *Short answer:* `pipeline()` properly propagates errors and ensures all streams in the chain are correctly cleaned up (closed/destroyed) if any stream in the chain errors or the source finishes, avoiding the resource-leak and unhandled-error pitfalls that plain `.pipe()` chains are historically prone to.
+- Why does file I/O need the thread pool but network I/O usually doesn't?
+  *Short answer:* Most OSes provide genuinely async network socket APIs libuv uses directly, but filesystem APIs are often blocking at the OS level, so libuv simulates async with background threads.
+- Why is `setImmediate` guaranteed before `setTimeout(fn,0)` inside an I/O callback?
+  *Short answer:* The I/O callback runs in the poll phase, and the loop proceeds poll → check (`setImmediate`) before cycling back to timers — pure phase ordering, not priority.
 
 ---
 
-## 3. Express vs Fastify vs NestJS — what's the actual decision framework, not just feature comparison?
+## Q2. What are streams, what is backpressure, and how do you handle it?
 
-**Short Answer:** Express is minimal, unopinionated, and has the largest ecosystem/familiarity — still defensible for a small service or an existing Express codebase, but for a greenfield 2026 project the productivity gap versus NestJS or the raw performance gap versus Fastify is hard to justify on its own. Fastify wins on raw throughput and has a clean, schema-driven validation story — the right choice when the server itself risks becoming a bottleneck under high request volume. NestJS provides opinionated structure (modules, dependency injection, decorators, a TypeScript-first design clearly inspired by Angular) and has become the default choice for larger product teams specifically because of that structure and its correspondingly larger, more standardized hiring pool — at some real cost in raw throughput compared to Fastify, which for most services (BFFs included) is rarely the actual bottleneck since downstream/database latency usually dominates anyway.
+### Short Answer
 
-**Deep Explanation:**
-The framing worth internalizing for an interview: this isn't "which framework is objectively best," it's "which tradeoff matches this team and this workload." A small team building a lightweight service benefits from Express's low ceremony and huge ecosystem of middleware; a team building a large, long-lived enterprise system with many engineers rotating through the codebase benefits from NestJS's enforced structure and DI, which makes a large unfamiliar codebase more navigable and testable (via mockable providers) than an unopinionated Express codebase tends to become at scale; a team building something where the API layer itself needs to handle very high request rates (a social feed, a real-time dashboard aggregator) benefits from Fastify's throughput headroom, since an aggregation-heavy service under heavy fan-in load can genuinely become the bottleneck rather than the databases/services behind it.
+Streams process data in chunks instead of loading it all into memory. Backpressure is a writable destination that can't keep up with the readable source — unhandled, data buffers unboundedly and can crash the process. Fix: `.pipe()` or `stream.pipeline()`, which coordinate pause/resume automatically.
 
-The performance numbers worth having a rough sense of (without over-indexing on a specific benchmark that will inevitably shift): NestJS's structure/DI overhead puts its raw "hello world" throughput noticeably behind Fastify's, but for the vast majority of real services — and specifically for BFFs (Q6) — that gap almost never matters in practice, because the actual latency budget is dominated by the downstream calls the service is aggregating, not by the framework's own request-handling overhead.
+### Deep Explanation
 
-**Follow-up/Cross Questions:**
-- Why would NestJS's DI and enforced module structure matter more for a large team than a small one?
-  *Short answer:* A large team rotating engineers through a big, long-lived codebase benefits from consistent, enforced patterns (where does this logic live, how are dependencies wired, how do you mock a provider for testing) that reduce onboarding friction and prevent architectural drift — a small, stable team working in a small codebase has much less need for that enforced structure and can move faster without it.
-- In what specific scenario would a framework's raw request-handling throughput actually become the real bottleneck, rather than downstream latency?
-  *Short answer:* A service under very high fan-in request volume performing comparatively cheap, fast operations per request (high-frequency reads from an already-warm cache, for example) — there, the framework's own per-request overhead is a larger proportion of total latency than it would be for a typical service dominated by slower downstream calls.
+- `fs.readFile` on a multi-GB file holds the whole thing in memory; `createReadStream` emits manageable chunks.
+- `writable.write()` returns `false` when its internal buffer exceeds a threshold; the writable later emits `'drain'` when ready for more.
+- Wiring `pause()`/`resume()` around that manually is real, easy-to-get-wrong bookkeeping.
+- `pipeline()` is preferred over plain `.pipe()` — it propagates errors and cleans up every stream in the chain, which `.pipe()` historically handled poorly.
 
----
+### Follow-up / Cross Questions
 
-## 4. How does JWT-based authentication actually work, and what's the standard secure token-handling pattern?
-
-**Short Answer:** A JWT (JSON Web Token) is a signed (and optionally encrypted) token containing claims (user ID, roles, expiration) that a server issues after successful authentication; the client presents it on subsequent requests, and the server verifies the signature to trust the claims without needing a database lookup on every request. The current standard pattern: short-lived access tokens (minutes, not days) paired with a longer-lived refresh token, with the access token used for API calls and the refresh token — the more sensitive, longer-lived credential — stored more securely (an httpOnly cookie on web, the platform Keychain/Keystore on mobile, per `topics/security/mobile-security.md` Q1/Q4) and used only to obtain new access tokens.
-
-**Deep Explanation:**
-The core value proposition of a JWT over a traditional server-side session is statelessness: because the token is cryptographically signed, any server instance holding the shared signing secret (or public key, for asymmetric signing) can verify a token's authenticity and read its claims without a database round-trip or shared session store — which matters for horizontally scaled, stateless backend services. The tradeoff is that a JWT, once issued, remains valid until its expiration regardless of server-side state — there's no cheap, immediate way to "log out" a specific token server-side the way deleting a session record would achieve, which is exactly why short expiration windows matter: a leaked or compromised access token's exposure window is bounded by how quickly it naturally expires, not by an administrator's ability to revoke it.
-
-Role-based access control (RBAC) commonly rides along in a JWT's claims (a `roles` or `permissions` array), letting a server authorize a request purely from the verified token without a separate permissions lookup — though for anything requiring near-real-time permission revocation (an admin immediately removing a user's access), embedding permissions in a token that's valid for its full lifetime regardless of later changes is a real limitation worth being aware of, sometimes mitigated with a short-lived-enough access token that the staleness window is acceptable, or a lightweight revocation-check layer for specifically sensitive operations.
-
-**Follow-up/Cross Questions:**
-- Why can't a JWT be immediately and cheaply revoked the way a server-side session can?
-  *Short answer:* The token's validity is determined purely by its signature and expiration claim, verified independently by any server holding the signing key — there's no central state to delete, so "revoking" it requires either waiting for natural expiration, maintaining a separate denylist the server checks on every request (which reintroduces the stateful lookup JWTs were meant to avoid), or accepting the staleness window as a tradeoff.
-- Why is a refresh token specifically stored more securely than the access token it's used to renew?
-  *Short answer:* The refresh token is longer-lived and more valuable to an attacker — compromising it grants the ability to mint fresh access tokens repeatedly over a much longer window, whereas a compromised access token's damage is naturally bounded by its own short expiration.
+- Failure mode of ignoring backpressure?
+  *Short answer:* Unconsumed data accumulates in the writable's internal buffer faster than it flushes, growing memory without bound until an out-of-memory crash.
+- Why `pipeline()` over `.pipe()`?
+  *Short answer:* It propagates errors and ensures all streams are properly destroyed on failure, avoiding the resource leaks and unhandled errors plain `.pipe()` chains are prone to.
 
 ---
 
-## 5. REST vs GraphQL — what's the actual tradeoff for a mobile client specifically, not just the generic web comparison?
+## Q3. Express vs. Fastify vs. NestJS — decision framework?
 
-**Short Answer:** REST gives each endpoint a fixed response shape, which commonly leads to either over-fetching (the endpoint returns fields this particular screen doesn't need) or under-fetching (the screen needs data from multiple endpoints, requiring several round trips). GraphQL lets the client specify exactly which fields it needs in a single query, which is particularly valuable on mobile where both payload size (metered/slow connections) and round-trip count (each one adding real latency, especially on cellular) directly affect perceived performance — at the cost of more backend complexity (resolver design, N+1 query risks, caching being less straightforward than REST's HTTP-cache-friendly model).
+### Short Answer
 
-**Deep Explanation:**
-A REST endpoint like `GET /users/:id` typically returns a fixed set of fields regardless of whether the calling screen needs all of them — a profile screen might need the full object, while a small avatar-and-name header component fetching the same endpoint gets a bunch of unused fields shipped over the wire anyway. Under-fetching is the opposite problem: rendering a dashboard that needs a user's profile, their recent orders, and their notification count might require three separate REST calls to three different endpoints, each with its own round-trip latency — which compounds badly on a mobile connection with real per-request latency overhead, especially cellular.
+Express: minimal, huge ecosystem, fine for small services or existing codebases. Fastify: highest throughput, schema-driven validation — right when the server itself is the bottleneck. NestJS: opinionated structure, DI, TypeScript-first — the default for larger product teams, at some throughput cost that rarely matters.
 
-GraphQL's single endpoint with client-specified field selection directly addresses both: a mobile client can request precisely the fields a given screen renders (closing the over-fetching gap) and can often request data that would otherwise require multiple REST calls in one GraphQL query (closing the under-fetching gap), reducing both payload size and round-trip count in one mechanism. The real cost, worth stating honestly in an interview rather than treating GraphQL as a strictly superior default: REST's simplicity plays much better with standard HTTP caching (a `GET` request's response can be cached by CDNs/browsers/proxies based on the URL alone), while GraphQL's typical single-endpoint, POST-based query model requires a different, more custom caching strategy; and GraphQL's flexibility on the client side pushes real complexity onto the backend (resolver design, avoiding N+1 query patterns where resolving nested fields triggers a database query per item rather than a batched one — commonly solved with a batching/caching layer like DataLoader).
+### Deep Explanation
 
-**Follow-up/Cross Questions:**
-- Why does GraphQL's round-trip reduction matter disproportionately more on mobile than on a typical web app on a fast connection?
-  *Short answer:* Cellular network latency per round trip is meaningfully higher and more variable than a typical broadband/office connection, so collapsing several REST calls into one GraphQL query removes proportionally more perceived load time on mobile than the same consolidation would save on a fast, low-latency wired connection.
-- What is the N+1 query problem in a GraphQL resolver, concretely?
-  *Short answer:* If a query resolves a list of items and each item's resolver independently triggers its own database/service call to fetch related data (e.g., each order's resolver separately fetching its customer), a list of N items produces 1 query for the list plus N additional queries for the related data — solved by batching those related-data lookups (e.g., via DataLoader) into a single query per batch instead of one per item.
+- Not "which is best" — which tradeoff matches this team and workload.
+- NestJS's enforced modules/DI pay off with many engineers rotating through a long-lived codebase (navigability, mockable providers for testing); a small stable team moves faster without that ceremony.
+- Fastify matters for high fan-in workloads doing cheap per-request work, where framework overhead is a real proportion of latency.
+- For most services — BFFs especially — downstream latency dominates, so raw framework throughput isn't the bottleneck.
+
+### Follow-up / Cross Questions
+
+- Why does NestJS's structure matter more for a large team?
+  *Short answer:* Consistent enforced patterns (where logic lives, how dependencies wire, how to mock for tests) reduce onboarding friction and architectural drift that a small team doesn't suffer from.
+- When does framework throughput actually become the bottleneck?
+  *Short answer:* Very high request volume doing cheap per-request work (warm-cache reads), where per-request framework overhead is a large share of total latency.
 
 ---
 
-## 6. What is the Backend-for-Frontend (BFF) pattern, and why is it specifically relevant to an RN developer's career, not just a generic backend topic?
+## Q4. How does JWT auth work, and what's the standard token pattern?
 
-**Short Answer:** A BFF is a thin, client-specific backend service — one per client surface (mobile, web, partner integrations) — that aggregates, shapes, and authenticates calls to a shared mesh of downstream microservices, so the client makes one call and gets exactly the data it renders, instead of choreographing many separate calls to many separate services itself. It's directly relevant to RN developers because the standard 2026 ownership model has the *client team* (the mobile team, in RN's case) owning and writing their own BFF in the same monorepo as the app — meaning RN developers increasingly are the ones designing and maintaining this layer, not a separate backend team.
+### Short Answer
 
-**Deep Explanation:**
-Without a BFF, a mobile app rendering a single dashboard screen that needs user profile data, recent orders, a featured-items list, and billing status might need to call four or five separate microservices directly, each with its own auth header, its own error handling, its own response shape — the mobile app ends up doing orchestration work that's fundamentally a backend concern, over a mobile network where every extra round trip is comparatively expensive. A BFF collapses this: one endpoint, owned by (and designed specifically for) the mobile client, that fans out to those services in parallel server-side (where the network hops between services are fast, not over cellular), shapes the combined result into exactly the fields the mobile screen renders, and returns one response — a real, measured pattern showing payload reductions on the order of 80%+ in production dashboards (e.g., collapsing a 482 KB combined-services response down to roughly 54 KB of only what's actually rendered) purely from this shaping.
+A signed token carrying claims (user ID, roles, expiry) that any server with the key can verify without a DB lookup. Standard pattern: short-lived access tokens plus a longer-lived refresh token stored more securely (httpOnly cookie on web, Keychain/Keystore on mobile).
 
-The ownership model is the part most directly relevant to an RN career specifically: the current standard is that the BFF lives in the same monorepo as the client it serves and is owned by that client's team — the mobile team writes and owns the Mobile BFF, not a separate platform/backend team, precisely because a shared "one BFF for everyone" quickly balloons into an unmaintainable general-purpose API gateway with accumulated optional parameters and bloated response shapes serving multiple clients' divergent needs badly. This means an RN developer aiming for senior/staff-level roles is increasingly expected to be comfortable writing real backend code (typically Node.js/TypeScript, given the shared language with the RN app) for this layer — which is exactly why this Node.js topic belongs in an RN interview handbook at all, not as generic backend trivia.
+### Deep Explanation
 
-A few architectural rules worth having ready: a BFF should never contain real business logic (pricing, eligibility, fraud rules belong in the actual domain microservices — a BFF calculating a discount itself is a sign the pattern has degraded into "distributed monolith"); auth should be validated once at the BFF's edge and exchanged for short-lived internal tokens for downstream calls, never proxying the user's raw token deep into the service mesh; and a BFF is the natural place to add per-user rate limiting and response caching, since it's the one layer in the whole system that actually knows both who the user is and exactly what that specific client needs.
+- Value: statelessness — any horizontally-scaled instance verifies the signature locally, no shared session store.
+- Cost: a valid token stays valid until expiry — no cheap immediate server-side revocation, which is exactly why short expiry windows matter.
+- RBAC claims (`roles`/`permissions`) let a server authorize without a permissions lookup, but embedded permissions go stale until the token expires.
+- Revocation options if you need it: a denylist (reintroduces stateful lookup) or accepting the staleness window.
 
-**Follow-up/Cross Questions:**
-- Why is "the BFF calculates a discount" specifically flagged as an anti-pattern, rather than just a style preference?
-  *Short answer:* Business/domain logic (pricing, eligibility, fraud scoring) needs one canonical, testable, consistently-enforced home — if the BFF starts implementing that logic itself rather than calling a domain service that owns it, you now have the same business rule potentially reimplemented differently across each client's BFF, exactly the kind of duplication and drift the pattern is meant to prevent.
-- Why does auth token exchange (raw user token → short-lived internal token) matter specifically at the BFF's edge, rather than just forwarding the user's original token to every downstream service?
-  *Short answer:* Proxying the raw, long-lived user token deep into a mesh of internal services multiplies the number of places that sensitive credential exists and could leak or be misused; exchanging it once at the edge for a short-lived, narrowly-scoped internal token limits both the token's lifetime and its blast radius if any single downstream service is compromised.
-- Why is "one BFF for both web and mobile" called out as a common, specific failure mode rather than a reasonable cost-saving shortcut?
-  *Short answer:* Web and mobile clients have genuinely different rendering needs, payload/latency sensitivities, and release cadences — a shared BFF trying to serve both accumulates optional parameters and conditional response shaping to satisfy both, and within roughly a year or two tends to degenerate into a generic, bloated API gateway that's worse for both clients than two smaller, purpose-built BFFs would have been.
+### Follow-up / Cross Questions
+
+- Why can't a JWT be cheaply revoked like a session?
+  *Short answer:* Validity comes from the signature and expiry claim, verified independently — there's no central record to delete, so revocation needs a denylist or waiting out expiry.
+- Why is the refresh token stored more securely than the access token?
+  *Short answer:* It's longer-lived and higher-value — compromising it mints fresh access tokens over a long window, while a leaked access token expires quickly on its own.
+
+---
+
+## Q5. REST vs. GraphQL — what's the mobile-specific tradeoff?
+
+### Short Answer
+
+REST's fixed response shapes cause over-fetching (unused fields) and under-fetching (multiple round trips). GraphQL lets the client request exactly what it renders in one query — valuable on mobile where payload size and round-trip count both directly hurt perceived performance. Cost: backend complexity and less straightforward caching.
+
+### Deep Explanation
+
+- Over-fetching: a header component hitting `GET /users/:id` receives a full profile object it doesn't use.
+- Under-fetching: a dashboard needing profile + orders + notifications means three round trips, each with real cellular latency.
+- GraphQL collapses both, but: REST's `GET` responses cache trivially in CDNs/proxies by URL, while GraphQL's single-endpoint POST model needs a custom caching strategy.
+- Backend cost: resolver design and avoiding N+1 queries (typically via DataLoader batching).
+
+### Follow-up / Cross Questions
+
+- Why does round-trip reduction matter more on mobile?
+  *Short answer:* Cellular per-request latency is higher and more variable than broadband, so collapsing several calls saves proportionally more perceived load time.
+- What's the N+1 problem in a resolver?
+  *Short answer:* Resolving a list of N items where each item's resolver independently queries related data produces 1 + N queries — solved by batching those lookups (e.g., DataLoader).
+
+---
+
+## Q6. What is the BFF pattern, and why is it relevant to an RN career specifically?
+
+### Short Answer
+
+A thin, client-specific backend — one per client surface — that aggregates, shapes, and authenticates calls to downstream microservices so the client makes one call and gets exactly what it renders. Relevant because the current standard has the *client team* owning its own BFF, in the app's monorepo.
+
+### Deep Explanation
+
+- Without it, a mobile dashboard needing profile + orders + featured items + billing calls four or five services directly, each with its own auth and error handling, over a cellular link where every round trip is expensive.
+- With it: one endpoint fans out server-side (fast internal hops), shapes the result to exactly the fields the screen renders. Real production numbers show ~482 KB collapsing to ~54 KB purely from shaping.
+- Ownership model matters for your career: the mobile team writes and owns the Mobile BFF (typically Node/TS, sharing the app's language) — so senior RN roles increasingly expect real backend competence here.
+
+### Follow-up / Cross Questions
+
+- Why is "the BFF calculates a discount" an anti-pattern?
+  *Short answer:* Domain logic needs one canonical home — implementing it in the BFF means each client's BFF may reimplement it differently, exactly the drift the pattern prevents.
+- Why is "one BFF for web and mobile" a known failure mode?
+  *Short answer:* Their rendering needs, payload sensitivities, and release cadences differ — a shared BFF accumulates optional params and conditional shaping until it degenerates into a bloated generic gateway.
+
+---
+
+## Q7. How should a BFF handle authentication?
+
+### Short Answer
+
+Validate the inbound user token once at the BFF edge, then exchange it for a short-lived internal service token for downstream calls — never proxy the raw user token deep into the service mesh.
+
+### Deep Explanation
+
+- Proxying the raw token multiplies the places that credential exists and could leak or be misused.
+- Edge exchange bounds both the token's lifetime and its blast radius if any single downstream service is compromised.
+- The BFF is also the natural place for per-user rate limiting and response caching, because it's the one layer that knows both *who* the user is and *what* this specific client needs.
+- Gateway-level rate limits are too coarse — they shed by IP and miss the abusive authenticated client.
+
+### Follow-up / Cross Questions
+
+- Why exchange rather than forward the user token?
+  *Short answer:* It limits the sensitive credential's lifetime and scope, so a compromised downstream service can't reuse a long-lived user token elsewhere.
+- Why rate limit at the BFF rather than the gateway?
+  *Short answer:* Only the BFF knows the authenticated user — gateway limits shed by IP and miss an abusive authenticated client entirely.
+
+---
+
+## Q8. What are the common ways a Node service leaks memory or degrades under load?
+
+### Short Answer
+
+Unbounded caches, event listeners never removed, closures capturing large objects, and blocking the event loop with synchronous CPU work — the last one degrades every concurrent request, not just the offending one.
+
+### Deep Explanation
+
+- Blocking the loop is the uniquely Node-shaped failure: one synchronous JSON parse of a huge payload, or a sync crypto call, stalls *all* in-flight requests since there's one thread serving them.
+- Unbounded in-memory caches grow forever without an eviction policy — add LRU bounds (see `coding-questions/build-from-scratch.md` Q8).
+- Listeners on long-lived emitters accumulate if never removed; Node's `MaxListenersExceededWarning` is the early signal.
+- Offload genuine CPU work to worker threads or a separate service rather than doing it inline.
+
+### Follow-up / Cross Questions
+
+- Why is blocking the event loop worse in Node than in a thread-per-request server?
+  *Short answer:* One thread serves all concurrent requests, so a single synchronous operation stalls every in-flight request rather than just its own.
+- Where should genuine CPU-heavy work go?
+  *Short answer:* Worker threads or a separate service — anything keeping it off the main event loop so request handling stays responsive.
