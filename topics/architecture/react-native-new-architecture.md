@@ -4,8 +4,8 @@
 
 - Difficulty: Advanced
 - Experience Level: 5–8 years
-- Last Updated: 2026-02-05
-- Source: Combined analysis of React Native New Architecture documentation and ecosystem materials
+- Last Updated: 2026-08-07
+- Source: Combined analysis of React Native New Architecture documentation and ecosystem materials. Q18–Q25 added later, informed by [anisurrahman072's React Native Advanced Guide — New Architecture in depth](https://github.com/anisurrahman072/React-Native-Advanced-Guide/blob/master/New-Architecture/New-Architecture-in-depth.md), which covers the build/runtime phase split and the Fabric render pipeline in more detail than most sources.
 
 ---
 
@@ -581,3 +581,189 @@ Incremental adoption minimizes blast radius and preserves delivery velocity.
   *Short answer:* Crash rate, ANR/hang rate, cold start time, dropped-frame rate, and JS error rate — segmented by New Architecture on/off cohorts.
 - How do you maintain dual-architecture code paths safely?
   *Short answer:* Abstract behind feature flags, keep clear ownership of migrated vs. unmigrated modules, and run automated tests against both configurations during the transition.
+
+---
+
+## Q18. Explain the two phases of the New Architecture — build time vs. run time — and which components live in each.
+
+### Short Answer
+
+**Phase 1 (build time):** the build compiles JS to Hermes bytecode and Codegen generates native code from your typed specs. **Phase 2 (run time):** Hermes, JSI, TurboModules, Fabric, Fabric Renderer, and Yoga all operate when the user launches the app. Codegen runs *only* at build time — never at runtime.
+
+### Deep Explanation
+
+- Build time: `bytecode` + Codegen-generated native code are both packaged into the APK/IPA.
+- Run time: the two big components are **TurboModules** (native module system) and **Fabric** (renderer), with Hermes, JSI, Yoga, and the Fabric Renderer as their supporting pieces.
+- The clean mental split — "Codegen already ran before the app shipped; everything else runs on device" — is a frequent point of confusion worth stating explicitly in an interview.
+- This also explains why a Codegen spec change requires a full rebuild and store release, not an OTA update (`topics/build-deployment/build-deployment.md` Q1).
+
+### Follow-up / Cross Questions
+
+- Why can't Codegen run at runtime?
+  *Short answer:* It generates *native* source that must be compiled into the binary — there's no compiler on-device, so it has to happen before the artifact ships.
+- Which New Architecture component is the reason a spec change can't ship OTA?
+  *Short answer:* Codegen — a changed TurboModule/Fabric spec regenerates native interfaces that must be recompiled, which OTA can't do.
+
+---
+
+## Q19. What are Codegen's two actual jobs?
+
+### Short Answer
+
+**Static type checking** (bridging JS's dynamic typing to JSI's C++ static typing) and **generating native code** for TurboModules and Fabric components from your typed JS specs.
+
+### Deep Explanation
+
+- JS is dynamically typed; JSI is written in C++, which is statically typed — Codegen is the type checker resolving that mismatch at the boundary.
+- You write typed JS (TypeScript/Flow) describing the module or component's interface; Codegen outputs per-platform native code implementing that interface.
+- Result: JS and native communicate directly with a compile-time-verified contract, no bridge, and you don't hand-write the boilerplate.
+- Note the direction: **Codegen produces native code for JSI to use — Codegen itself doesn't use JSI.** That relationship gets asked and misstated often.
+
+### Follow-up / Cross Questions
+
+- Does Codegen use JSI?
+  *Short answer:* No — it *generates* native code that JSI then uses at runtime; Codegen itself is a build-time tool with no runtime involvement.
+- What's the practical benefit beyond type safety?
+  *Short answer:* It removes the hand-written per-platform binding boilerplate, cutting the work of creating and maintaining native modules and components.
+
+---
+
+## Q20. Walk through Fabric's three-phase render pipeline.
+
+### Short Answer
+
+**Render** — React builds the element tree, and Fabric creates a corresponding C++ React Shadow Tree. **Commit** — Yoga calculates layout, and the new tree is promoted as the next tree to mount. **Mount** — the shadow tree is transformed into the host view tree with actual pixels on screen.
+
+### Deep Explanation
+
+- **Render phase:** a shadow node is created for each React *host* component (a `<View>` becomes a `<ViewShadowNode>`) — not for composite components. Parent-child relationships are mirrored automatically.
+- **Commit phase:** two operations — *layout calculation* (Yoga computes each shadow node's position and size) and *tree promotion* (the new tree becomes the one to mount, representing the latest state).
+- **Mount phase:** the Fabric Renderer creates a host view for each shadow node and mounts it, using native graphics APIs (Core Animation on iOS, SurfaceView on Android).
+- Knowing the phase names *and* what happens in each is a strong differentiator — most candidates can name Fabric but not describe its pipeline.
+
+### Follow-up / Cross Questions
+
+- Why is a shadow node created only for host components, not composite ones?
+  *Short answer:* Composite components are pure JS abstractions that eventually render host components — only the host components correspond to something actually mountable on the platform.
+- Which phase does Yoga do its work in?
+  *Short answer:* The commit phase — layout calculation is one of that phase's two operations, alongside tree promotion.
+
+---
+
+## Q21. What is Yoga, and where exactly does it fit in the New Architecture?
+
+### Short Answer
+
+Yoga is a cross-platform C++ Flexbox layout engine (present in the old architecture too) that runs during Fabric's **commit phase**, computing the position and size of each React shadow node before the mount phase draws anything.
+
+### Deep Explanation
+
+- It's the reason one style definition produces identical layout on iOS and Android — layout math lives in shared C++, not per-platform code.
+- Explains RN's Flexbox-only constraint and its deliberate divergences from web CSS defaults (`flexDirection: column`, `alignItems: stretch`).
+- Under the New Architecture, layout became synchronous with the JS thread, eliminating the old architecture's layout "jump" problem when embedding an RN-rendered view in a native screen.
+- Yoga is not new — it's the one major component that carried over from the old architecture largely intact.
+
+### Follow-up / Cross Questions
+
+- Was Yoga introduced with the New Architecture?
+  *Short answer:* No — it existed in the old architecture too; what changed is that layout now runs synchronously within Fabric's commit phase rather than via an async bridge round trip.
+- What concrete bug did asynchronous layout cause in the old architecture?
+  *Short answer:* A visible layout "jump" when embedding an RN-rendered view into a native screen, because layout resolved after the view was already placed.
+
+---
+
+## Q22. What specific problems does JSI's *synchronous* capability solve, given async is usually preferable?
+
+### Short Answer
+
+JSI doesn't make everything synchronous — it makes synchronous *possible* where async was genuinely wrong. Three canonical cases: initializing native modules, reading native constants, and native methods that must return a value immediately (clipboard, current location).
+
+### Deep Explanation
+
+- **Module initialization:** some native modules must be ready before first use; doing it asynchronously causes delays or crashes. JSI allows synchronous init at startup.
+- **Constants:** device info, platform values, and similar are read constantly — forcing every read through an async bridge message was pure overhead.
+- **Immediate-return methods:** clipboard reads, current location, and similar need a value *now*; wrapping them in callbacks or promises was ceremony around an inherently synchronous operation.
+- Async remains preferred for most work, because sync calls block the calling thread — the point is having the option, not defaulting to it.
+
+### Follow-up / Cross Questions
+
+- Why was forcing constants through the async bridge specifically wasteful?
+  *Short answer:* They're immutable values read frequently — paying a serialize/queue/deserialize round trip for a value that never changes was pure overhead with no benefit.
+- What's the risk of overusing synchronous JSI calls?
+  *Short answer:* Each one blocks the calling thread until native work completes — a slow synchronous call stalls JS execution and any UI depending on it.
+
+---
+
+## Q23. What are the three threads in a React Native app, and what changed about them?
+
+### Short Answer
+
+**JS thread** (runs the bundle in the JS engine), **Native/UI thread** (native code, rendering, gestures), **Shadow thread** (layout calculation). In the old architecture the Bridge mediated between JS and native; the New Architecture replaces that mediation with JSI's direct calls.
+
+### Deep Explanation
+
+- Old architecture's bridge was **asynchronous** (one layer submits and waits, even when unnecessary), **single-threaded** (JS computation all on one thread), and carried **serialization overhead** (JSON encode/decode on every crossing).
+- JSI removes the mediation entirely — JS holds direct references to native objects and invokes methods on them, like holding a DOM element reference on web.
+- The threads still exist; what changed is how they communicate.
+- Reanimated adds a fourth context — a second JS runtime on the UI thread for worklets (`topics/animations/animations-gestures.md`).
+
+### Follow-up / Cross Questions
+
+- Name the bridge's three specific limitations.
+  *Short answer:* Asynchronous (forced waiting even when unnecessary), single-threaded (all JS computation on one thread), and serialization overhead (JSON encode/decode on every crossing).
+- What's the web analogy for how JSI exposes native objects to JS?
+  *Short answer:* Holding a DOM element reference — `const el = document.createElement('div')` gives JS a handle it can call methods on directly; JSI gives JS the same kind of direct handle on native objects.
+
+---
+
+## Q24. How does TurboModules' lazy loading actually work, and what did it replace?
+
+### Short Answer
+
+It replaced the legacy bridge-based module system, where *every* native module was initialized at startup whether used or not. TurboModules let JS hold references that resolve on first use, so a module loads only when actually required.
+
+### Deep Explanation
+
+- Old system: every native module (Bluetooth, geolocation, file storage) initialized during startup, even in a session where the user never touches them.
+- New system: JS holds a reference; the native module is instantiated on first actual access — directly improving app start-up time.
+- Because JSI is C++, the same module logic can be written once and exposed to Java/Objective-C via bindings, reducing per-platform porting work.
+- Combined with Hermes bytecode precompilation, this is one of the two concrete, measurable startup wins of the New Architecture.
+
+### Follow-up / Cross Questions
+
+- Why does writing module logic in C++ reduce cross-platform work?
+  *Short answer:* C++ runs on Android, iOS, Windows, and macOS and can bind to Java/Objective-C — so one implementation is shared and only thin per-platform bindings are written.
+- When does lazy loading deliver little benefit?
+  *Short answer:* When the first screen immediately exercises most registered modules — there's no gap between app start and first use to save.
+
+---
+
+## Q25. Trace the complete end-to-end flow of the New Architecture at app launch.
+
+### Short Answer
+
+Bytecode loads into Hermes → JS communicates with native via JSI (no bridge) → native modules are implemented as TurboModules over JSI → React components translate to native views via Fabric → Yoga calculates layout → Fabric Renderer draws using native graphics APIs.
+
+### Deep Explanation
+
+1. **Hermes** loads the precompiled bytecode — no on-device parse/compile step.
+2. **JSI** provides direct JS↔native communication, replacing the bridge's serialize-and-queue model.
+3. **TurboModules** implement native modules over JSI, lazily instantiated on first use.
+4. **Fabric** translates React components into native views, also over JSI.
+5. **Yoga** computes layout (position, size, alignment) during the commit phase.
+6. **Fabric Renderer** draws to screen via Core Animation (iOS) / SurfaceView (Android), handling animations, gestures, and accessibility.
+
+Being able to narrate this whole chain in order — and name which component does what at each step — is the single strongest signal on this topic in an interview.
+
+### Follow-up / Cross Questions
+
+- Where does Codegen appear in this runtime flow?
+  *Short answer:* Nowhere — it already ran at build time; the native code it generated is what TurboModules and Fabric are executing here.
+- Which step would you point to if asked "where did the bridge go?"
+  *Short answer:* Steps 2–4 — JSI now handles what the bridge mediated, for both native modules (TurboModules) and rendering (Fabric).
+
+---
+
+## Attribution
+
+Q18–Q25 were written for this repo but informed by [anisurrahman072's *React Native — Ultimate Guide on New Architecture in depth*](https://github.com/anisurrahman072/React-Native-Advanced-Guide/blob/master/New-Architecture/New-Architecture-in-depth.md), which is worth reading in full — it covers the build/runtime phase split, the Fabric render pipeline, and the component relationships more thoroughly than most sources. The explanations above are original; the topic structure and several framings (the two-phase model, Codegen's two jobs, the end-to-end flow) follow that guide's organization.

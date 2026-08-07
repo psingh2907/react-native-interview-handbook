@@ -12,7 +12,7 @@ See `ROADMAP.md` for the full build history and status of every section.
 
 **If you have a week:** read every file once, top to bottom, in the order below — it's structured to build on itself (JS/TS → React → RN core → RN advanced → native internals → systems/infra → behavioral). Don't skip the Follow-up sections; that's where interviewers actually probe.
 
-**If you have a day:** skim the Short Answers only, across every file, to refresh what you already know. Then go deep on `topics/behavioral-resume-qna/resume-deep-dive.md` and fill in any remaining `[FILL IN]` markers with real numbers/specifics — that file is the one place a generic answer visibly fails.
+**If you have a day:** run `topics/question-bank/` — ~245 rapid-fire questions built exactly for this. Anything you can't answer in one sentence is a gap; go read the matching deep-dive file. Then fill in any remaining `[FILL IN]` markers in `topics/behavioral-resume-qna/resume-deep-dive.md` with real numbers/specifics — that file is the one place a generic answer visibly fails.
 
 **If you have an hour before the call:** re-read `topics/architecture/react-native-new-architecture.md`, `topics/performance/flatlist-performance.md`, and whichever native-internals file (Android/iOS) matches the role — these are consistently the highest-density, most-probed sections for a mid-to-senior RN interview. Then skim your resume file's metric-defense and red-flag sections once more.
 
@@ -60,7 +60,16 @@ See `ROADMAP.md` for the full build history and status of every section.
 - [`topics/node/nodejs-fundamentals.md`](topics/node/nodejs-fundamentals.md) — event loop, streams, Express/Fastify/NestJS, JWT/OAuth, REST vs GraphQL, the BFF pattern
 - [`system-design/mobile-system-design.md`](system-design/mobile-system-design.md) — the approach framework plus 5 worked designs (offline-first, chat, image feed, push notifications, infinite scroll)
 
-## 7. Practice & meta
+## 7. Question bank (breadth-first revision)
+
+- [`topics/question-bank/`](topics/question-bank/README.md) — **~245 rapid-fire Q&A** for fast revision and gap-finding, the counterpart to the depth-first files above:
+  - [`javascript-theory.md`](topics/question-bank/javascript-theory.md) — 68 questions
+  - [`javascript-output.md`](topics/question-bank/javascript-output.md) — 52 predict-the-output snippets
+  - [`javascript-problems.md`](topics/question-bank/javascript-problems.md) — 32 coding warm-ups
+  - [`react-theory.md`](topics/question-bank/react-theory.md) — 53 questions
+  - [`react-scenarios.md`](topics/question-bank/react-scenarios.md) — 45 practical component scenarios
+
+## 8. Practice & meta
 
 - [`coding-questions/build-from-scratch.md`](coding-questions/build-from-scratch.md) — implement debounce/throttle, `Promise.all`, a concurrency-limited pool, curry, deepClone, EventEmitter, LRU-backed memoize, a minimal `useState`
 - [`topics/behavioral-resume-qna/resume-deep-dive.md`](topics/behavioral-resume-qna/resume-deep-dive.md) — company-by-company grill questions, metric-defense prep, red-flag/tenure questions, STAR bank. **Has `[FILL IN]` markers — complete these before relying on it.**
