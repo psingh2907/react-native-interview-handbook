@@ -34,7 +34,9 @@ A feed screen rendering 1,000+ cards with inline `onPress={() => ...}` handlers 
 ### Follow-up / Cross Questions
 
 - How does React reconciliation interact with `VirtualizedList`?
+  *Short answer:* Only items in the current render window get reconciled each pass; items scrolled out are unmounted/recycled rather than diffed every render.
 - Why are variable-height rows more expensive than fixed-height ones?
+  *Short answer:* Without a known height, RN must measure each row after render (`onLayout`) before it can compute scroll offsets and virtualization boundaries — an extra layout pass `getItemLayout` would otherwise skip.
 
 ---
 
@@ -73,7 +75,9 @@ A chat app with fixed-height message bubbles uses `getItemLayout` to enable inst
 ### Follow-up / Cross Questions
 
 - What happens internally if `getItemLayout` returns incorrect offsets?
+  *Short answer:* Scroll position math, `scrollToIndex`, and initial placement go wrong — items can appear misaligned, jump, or the list scrolls to the wrong spot.
 - How would you optimize a list with mixed fixed and dynamic heights?
+  *Short answer:* Group items into fixed-height “slots” where possible, or maintain a measured-height cache keyed by item id/type to approximate offsets without waiting on every layout pass.
 
 ---
 
@@ -106,7 +110,9 @@ A notifications list using `index` as key causes the entire visible window to re
 ### Follow-up / Cross Questions
 
 - Why does using index as key sometimes appear to “work”?
+  *Short answer:* It only breaks when items are inserted/removed/reordered — a static list masks the bug because nothing ever shifts position.
 - How do keys affect view recycling on Android vs iOS?
+  *Short answer:* Both use key-based recycling to decide reuse vs. remount; unstable keys cause excessive teardown/recreation on both, though it's typically more visibly janky on Android due to heavier view-inflation cost.
 
 ---
 
@@ -138,7 +144,9 @@ A product list memoizes `renderItem` and wraps row components in `React.memo`, r
 ### Follow-up / Cross Questions
 
 - When does `React.memo` not help?
+  *Short answer:* When it receives new object/array/function props every render (unrelated to its own memoization), since shallow prop comparison always sees them as changed.
 - How do you detect wasted renders in a list?
+  *Short answer:* React DevTools Profiler's highlight-updates/“why did this render” feature, or manual render-count logging per row.
 
 ---
 
@@ -175,7 +183,9 @@ An e-commerce catalog reduces `windowSize` on Android Go devices to prevent OOM 
 ### Follow-up / Cross Questions
 
 - How would you dynamically tune these values per device?
+  *Short answer:* Key off a device-capability signal (RAM, benchmark score, or a library like `react-native-device-info`) to lower these values on low-end devices, raise them on high-end ones.
 - What metrics would you monitor to validate changes?
+  *Short answer:* Scroll frame-drop rate/FPS, JS thread blocked time, and time-to-first-item-visible after tuning.
 
 ---
 
@@ -208,7 +218,9 @@ A financial app replaces a deeply nested `FlatList` setup with a single `Section
 ### Follow-up / Cross Questions
 
 - Why are nested `FlatList`s problematic?
+  *Short answer:* Each nested list virtualizes independently of the outer one's viewport, often causing double-virtualization bugs or broken scroll behavior.
 - What limitations of `VirtualizedList` affect advanced use cases?
+  *Short answer:* It assumes single-direction scroll and roughly uniform item cost — grids, masonry layouts, or highly heterogeneous items usually need a purpose-built library (FlashList, RecyclerListView).
 
 ---
 
@@ -246,7 +258,9 @@ A media-heavy feed enables `removeClippedSubviews` on Android low-end devices to
 ### Follow-up / Cross Questions
 
 - Why does `removeClippedSubviews` behave differently on Android?
+  *Short answer:* It's implemented via native view-visibility toggling in Android's view hierarchy, historically with more edge-case bugs (e.g., clipped views not un-clipping correctly) than iOS's UIKit-based clipping.
 - How does this interact with Fabric and the new architecture?
+  *Short answer:* Fabric's more predictable commit model reduces some historical flakiness, but it's still considered a legacy optimization — newer list libraries like FlashList handle recycling natively and don't need it.
 
 ---
 
@@ -280,7 +294,9 @@ A home screen with horizontal carousels inside a vertical feed replaces inner Fl
 ### Follow-up / Cross Questions
 
 - Why does `nestedScrollEnabled` not solve virtualization issues?
+  *Short answer:* It only resolves gesture/scroll-event conflicts between nested scrollables on Android — it doesn't change that the inner list still fully virtualizes independent of the outer viewport.
 - How would you profile nested list rendering cost?
+  *Short answer:* React DevTools Profiler combined with native frame timing (Systrace/Instruments) to see whether the outer or inner list dominates dropped frames.
 
 ---
 
@@ -315,7 +331,9 @@ A social feed predefines image dimensions from metadata and delays high-resoluti
 ### Follow-up / Cross Questions
 
 - Why do images affect Android more than iOS?
+  *Short answer:* Android's default bitmap decoding/memory model is less efficient without extra config (no automatic downsampling), and its native heap for bitmaps is a common OOM source; iOS's image pipeline manages memory more predictably.
 - How does image decoding interact with the JS thread?
+  *Short answer:* Decoding itself typically runs off the JS thread, but any JS-side state updates triggered by load/error callbacks, plus layout recalculation on image load, do consume JS thread time.
 
 ---
 
@@ -352,7 +370,9 @@ A selectable list moves checkbox state from item-level `useState` to a centraliz
 ### Follow-up / Cross Questions
 
 - When is local state inside items acceptable?
+  *Short answer:* For UI-only, isolated state that doesn't need to propagate elsewhere (e.g., a row's own expand/collapse toggle), especially if the row is memoized.
 - How does React’s batching affect scroll performance?
+  *Short answer:* Batching reduces render passes from rapid near-simultaneous updates; when updates fall outside the batching window (e.g., certain async callbacks), each triggers its own render pass, hurting scroll smoothness.
 
 ---
 
@@ -391,7 +411,9 @@ A drag-and-drop list disables scroll during reorder animations to prevent layout
 ### Follow-up / Cross Questions
 
 - Why are layout animations more expensive than transform animations?
+  *Short answer:* Layout animations (height/position changes) force a full re-measure/re-layout pass; transform animations (translate/scale/opacity) run purely on the compositor/GPU without touching layout.
 - How does Fabric change layout scheduling?
+  *Short answer:* Layout is computed off the main thread against an immutable Shadow Tree and committed atomically — more predictable/coalesced than the old architecture's layout scheduling.
 
 ---
 
@@ -425,7 +447,9 @@ A production app logs item render counts and correlates them with scroll FPS dro
 ### Follow-up / Cross Questions
 
 - Why is debug mode misleading for performance?
+  *Short answer:* Debug builds run unminified JS with extra dev-only checks and without the full benefit of Hermes bytecode precompilation, making them meaningfully slower than what users actually see.
 - What signals indicate virtualization failure in production?
+  *Short answer:* Rapidly growing memory during scroll, frame-drop rate increasing the longer a session runs, or unbounded main-thread view count (indicating clipped views aren't actually recycled).
 
 ---
 
@@ -464,7 +488,9 @@ A comments list expands replies inline, causing scroll jumps; the fix involves r
 ### Follow-up / Cross Questions
 
 - Why does this affect Android more noticeably?
+  *Short answer:* Android's view recycling and layout pass costs are generally higher, so any extra re-measure compounds more visibly into dropped frames.
 - How does this interact with `getItemLayout`?
+  *Short answer:* A static `getItemLayout` goes stale once heights change dynamically — you either fall back to `onLayout`-based measurement (losing the fast path) or maintain a cache that updates as real measurements arrive.
 
 ---
 
@@ -502,7 +528,9 @@ An analytics-heavy app defers impression tracking until scroll end, restoring co
 ### Follow-up / Cross Questions
 
 - How would you detect JS thread starvation?
+  *Short answer:* Track the gap between when a JS timer/event is scheduled and when it actually fires, or use a perf monitor exposing JS thread frame timing directly.
 - What is the role of interaction scheduling here?
+  *Short answer:* `InteractionManager.runAfterInteractions` (or similar) defers expensive updates until scroll/gesture interactions finish, avoiding contention with user-driven scrolling.
 
 ---
 
@@ -536,7 +564,9 @@ A live chat buffers incoming messages while the user scrolls history, applying t
 ### Follow-up / Cross Questions
 
 - How do you detect “user actively scrolling”?
+  *Short answer:* Track `onScrollBeginDrag`/`onScrollEndDrag` (or momentum equivalents) to know when to defer incoming updates until scrolling settles.
 - Why does prepending data cost more than appending?
+  *Short answer:* Prepending shifts every existing item's index/offset, forcing scroll-position recomputation to keep the viewport visually stable; appending just extends the list without touching existing positions.
 
 ---
 
@@ -575,7 +605,9 @@ An Android Go device crashes on long scrolling sessions until item gradients are
 ### Follow-up / Cross Questions
 
 - How do you observe GC impact in React Native?
+  *Short answer:* Native memory profiling tools per platform (Android Studio Profiler's GC events, Xcode Instruments Allocations) correlated with frame timing.
 - Why does memory pressure manifest as scroll jank?
+  *Short answer:* Low available memory triggers more frequent/aggressive GC cycles, which can pause the main/UI thread momentarily — enough to drop frames during a 60fps scroll.
 
 ---
 
@@ -609,7 +641,9 @@ A team aggressively memoizes everything early, later struggling to add dynamic f
 ### Follow-up / Cross Questions
 
 - What signals indicate optimization is actually needed?
+  *Short answer:* Measured frame drops on your real device target matrix — not a hunch.
 - How do you balance performance with maintainability?
+  *Short answer:* Prefer well-tested library-level solutions (e.g. FlashList) over ad hoc micro-optimizations that add code complexity for marginal gains; optimize only where profiling shows a real bottleneck.
 
 ---
 
@@ -643,7 +677,9 @@ A feed that scrolls smoothly on iPhone 13 stutters on Android Go devices until i
 ### Follow-up / Cross Questions
 
 - Why do GC pauses affect scroll smoothness?
+  *Short answer:* A GC pause blocks the thread it runs on for milliseconds — enough to drop one or more frames mid-scroll.
 - How does Android’s UI thread differ from iOS’s rendering model?
+  *Short answer:* Android's View system has a historically heavier measure/layout/draw pipeline with more allocation overhead; iOS's UIKit/Core Animation pipeline is comparatively lighter and more GPU-composited by default.
 
 ---
 
@@ -677,7 +713,9 @@ A long-scrolling product list crashes after several minutes on Android until ima
 ### Follow-up / Cross Questions
 
 - How do native and JS heaps differ in Android?
+  *Short answer:* The Hermes/JS heap holds JS objects under Hermes's own GC; the native/Java heap holds native module objects, bitmaps, and views under ART's GC — an OOM can happen independently in either.
 - Why do images dominate memory usage in lists?
+  *Short answer:* Decoded bitmap memory scales with pixel dimensions, not file size — many concurrently-held large images can exhaust native heap quickly without downsampling.
 
 ---
 
@@ -710,7 +748,9 @@ An app introduces a “lite mode” on Android that reduces window size and disa
 ### Follow-up / Cross Questions
 
 - How would you tune these values dynamically?
+  *Short answer:* Same approach as tuning windowSize/batch values — key configuration off a device-capability signal.
 - What risks come with overly aggressive clipping?
+  *Short answer:* Visible blank/flash-in content if views unmount faster than the scroll speed can tolerate — trading memory safety for visual glitches.
 
 ---
 
@@ -743,7 +783,9 @@ A list generating derived objects inline during render causes constant GC churn;
 ### Follow-up / Cross Questions
 
 - How can you detect GC-related jank?
+  *Short answer:* Correlate native profiler GC event timestamps with dropped-frame timestamps; overlapping spikes indicate GC-caused jank.
 - Why is allocation rate more important than total memory?
+  *Short answer:* High churn triggers frequent GC cycles (each with a pause cost) even when total usage is within budget — rate matters as much as peak.
 
 ---
 
@@ -777,7 +819,9 @@ A news app crashes on Android when rendering full-size article images in a feed;
 ### Follow-up / Cross Questions
 
 - Why does bitmap memory bypass JS GC?
+  *Short answer:* Decoded bitmaps are allocated on the native/Android heap by the image library, entirely outside Hermes's JS heap — JS-side memory tooling has no visibility into it.
 - How do recycled views interact with image caching?
+  *Short answer:* A recycled view can briefly flash a stale image from its previous item if the loader doesn't cancel/update the request fast enough on reuse.
 
 ---
 
@@ -816,4 +860,6 @@ A logistics app crashes after hours of usage until item-level refs are cleaned u
 ### Follow-up / Cross Questions
 
 - How would you test long-session memory stability?
+  *Short answer:* Automated soak testing — scripted scrolling over an extended period, sampling memory at intervals, watching for a steady upward trend rather than a plateau.
 - What signals indicate a slow memory leak versus normal growth?
+  *Short answer:* Normal growth plateaus once the visible window's items/images stabilize; a leak shows memory climbing steadily and not returning to baseline even after scrolling back to the top or going idle.

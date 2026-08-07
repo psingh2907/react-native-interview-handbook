@@ -40,7 +40,9 @@ The core shift is from _message passing_ to _direct invocation_.
 ### Follow-up / Cross Questions
 
 - Why was JSON serialization such a bottleneck?
+  *Short answer:* Every native↔JS call had to serialize arguments to a JSON string, copy it across the bridge, and parse it on the other side — expensive for high-frequency calls (scroll, gestures) and made synchronous access impossible.
 - Which parts of the old bridge model still exist today?
+  *Short answer:* Many third-party native modules still use the legacy `NativeModules`/bridge API; RN maintains an interop layer so old-architecture and new-architecture modules can coexist during a gradual migration.
 
 ---
 
@@ -74,7 +76,9 @@ Hermes is a prerequisite for unlocking most New Architecture performance gains.
 ### Follow-up / Cross Questions
 
 - Why does Hermes improve startup more than runtime?
+  *Short answer:* It precompiles JS to bytecode ahead of time, eliminating on-device parse/compile cost that dominates cold start. Peak execution speed is a separate concern where a JIT-based engine can sometimes edge it out.
 - What debugging challenges does Hermes introduce?
+  *Short answer:* Stack traces/sourcemaps need Hermes-specific symbolication, and debugging goes through Hermes's own debugger protocol rather than generic V8/JSC tooling.
 
 ---
 
@@ -108,7 +112,9 @@ Static Hermes is particularly valuable for Android apps targeting constrained de
 ### Follow-up / Cross Questions
 
 - Why does dynamic linking hurt startup on Android?
+  *Short answer:* Loading a shared library (`.so`) at runtime requires the dynamic linker to locate, map, and resolve symbols before first use — real latency, worse on slower storage/low-end devices.
 - When would Static Hermes not be worth the trade-off?
+  *Short answer:* When binary size matters more than startup time, or you need to swap JS engines without a full rebuild.
 
 ---
 
@@ -137,7 +143,9 @@ JSI is engine-agnostic, enabling Hermes, JSC, or future engines to share the sam
 ### Follow-up / Cross Questions
 
 - How does JSI differ from JNI or Objective-C bridges?
+  *Short answer:* JSI is one C++ abstraction shared across platforms; JNI and Objective-C bridging are platform-specific glue you'd otherwise write separately per platform.
 - What risks come with synchronous native calls?
+  *Short answer:* They can block the calling thread if native work is slow, and native exceptions can now propagate synchronously into JS execution instead of being isolated by an async boundary.
 
 ---
 
@@ -172,7 +180,9 @@ TurboModules shift native integration from runtime-dynamic to build-time-defined
 ### Follow-up / Cross Questions
 
 - How does lazy loading change memory behavior?
+  *Short answer:* Modules only allocate/initialize on first access, lowering baseline memory and startup cost, but shifting cost to first-use latency.
 - What happens if a TurboModule blocks the JS thread?
+  *Short answer:* All pending JS execution and UI updates depending on JS stall — blocking work must be dispatched off-thread inside the native implementation.
 
 ---
 
@@ -207,7 +217,9 @@ Fabric aligns React Native’s rendering model more closely with React’s core 
 ### Follow-up / Cross Questions
 
 - Why does synchronous rendering matter?
+  *Short answer:* It removes races between JS-computed layout and what's actually mounted, so the UI a user sees always matches the latest committed state.
 - How does Fabric interact with Concurrent React?
+  *Short answer:* Its immutable, atomic commit model lets React interrupt/restart renders without leaving native UI in an inconsistent state — something the old bridge couldn't safely support.
 
 ---
 
@@ -237,7 +249,9 @@ The New Architecture removes ceilings but does not eliminate the need for optimi
 ### Follow-up / Cross Questions
 
 - Which apps benefit least from the New Architecture?
+  *Short answer:* Apps already light on JS/rendering work, or bottlenecked on network/API latency rather than bridge/render overhead.
 - How do you measure gains objectively?
+  *Short answer:* Before/after comparison on a fixed device matrix using TTI, dropped-frame rate, cold start time, and memory footprint — not anecdotal impressions.
 
 ---
 
@@ -266,7 +280,9 @@ Incremental rollout and feature-flagging are critical for safe adoption.
 ### Follow-up / Cross Questions
 
 - How would you audit third-party readiness?
+  *Short answer:* Check each dependency's changelog/issues for Fabric/TurboModule support, test in an isolated branch, check community compatibility trackers.
 - What rollback strategies are essential?
+  *Short answer:* Build-time feature-flagging the New Architecture toggle, a ready previous release, and staged rollout to a small user percentage first.
 
 ---
 
@@ -294,7 +310,9 @@ Teams must now monitor both JS heap and native memory closely.
 ### Follow-up / Cross Questions
 
 - How do you detect native-side leaks?
+  *Short answer:* Native memory profilers (Android Studio Memory Profiler, Xcode Instruments) — JS heap snapshots won't show them.
 - Why does removing the bridge shift memory risk?
+  *Short answer:* JSI keeps native objects alive via direct references instead of ephemeral serialized messages, so a dangling reference now keeps native memory alive longer instead of naturally clearing on each round trip.
 
 ---
 
@@ -318,7 +336,9 @@ The New Architecture is a strategic investment, not a mandatory upgrade.
 ### Follow-up / Cross Questions
 
 - What signals indicate readiness to migrate?
+  *Short answer:* All critical third-party dependencies are Fabric/TurboModule-compatible, the team has native debugging capacity, and a rollback plan exists.
 - How would you justify migration to non-technical stakeholders?
+  *Short answer:* Frame it around user-facing outcomes (faster app, fewer crashes) and a risk-managed rollout — not architecture jargon.
 
 ---
 
@@ -353,7 +373,9 @@ However, misconfigured TurboModules can still introduce startup regressions if a
 ### Follow-up / Cross Questions
 
 - What native work still happens before first render?
+  *Short answer:* Native module registration/JSI binding setup, plus any main-thread work in Application/AppDelegate before the RN root view is created.
 - How would you profile startup regressions after migration?
+  *Short answer:* Explicit timing markers at each phase (native init, JS bundle load, first commit), compared against a baseline with platform profiling tools (systrace/Instruments).
 
 ---
 
@@ -382,7 +404,9 @@ This raises the bar for native code quality and testing.
 ### Follow-up / Cross Questions
 
 - Why were many bridge errors non-fatal?
+  *Short answer:* Bridge calls were async and serialized, so an exception on one side typically failed just that message, not the whole runtime.
 - How do you harden JSI modules for production?
+  *Short answer:* Rigorous null/bounds checking, exception boundaries in native code, and careful testing of object lifetimes/ownership before shipping.
 
 ---
 
@@ -417,7 +441,9 @@ Fabric prioritizes correctness over flexibility.
 ### Follow-up / Cross Questions
 
 - Why does Fabric require immutable trees?
+  *Short answer:* Immutability lets the Shadow Tree be computed off the main thread safely, without locks, since nothing can mutate it mid-computation.
 - What breaks if a native view mutates layout state?
+  *Short answer:* It can desync the Shadow Tree's understanding of layout from what's actually rendered, causing thrashing or visual glitches.
 
 ---
 
@@ -452,7 +478,9 @@ TurboModules favor stability and scale over flexibility.
 ### Follow-up / Cross Questions
 
 - How does codegen reduce runtime ambiguity?
+  *Short answer:* It generates typed native interfaces at build time from a JS spec, so mismatches become compile errors instead of runtime crashes/silent failures.
 - When would legacy NativeModules still be justified?
+  *Short answer:* Rapid prototyping or highly dynamic APIs, where the overhead of maintaining strict spec files isn't worth it yet.
 
 ---
 
@@ -481,7 +509,9 @@ Teams must upgrade tooling and practices to maintain reliability.
 ### Follow-up / Cross Questions
 
 - What tooling gaps exist today?
+  *Short answer:* Cross-boundary stack traces (JS → C++ → native) are still fragmented, requiring manual correlation across separate JS and native crash reports.
 - How would you train a JS-heavy team for this shift?
+  *Short answer:* Pair JS engineers with native-savvy mentors on crash triage, invest in symbolicated crash reporting, and build runbooks for common JSI/TurboModule failure patterns.
 
 ---
 
@@ -516,7 +546,9 @@ However, concurrency increases complexity and requires careful state management.
 ### Follow-up / Cross Questions
 
 - Why was concurrency unsafe before Fabric?
+  *Short answer:* The old architecture couldn't guarantee an interrupted/restarted render wouldn't leave native views half-updated, since updates weren't atomic.
 - What new bugs can concurrency introduce?
+  *Short answer:* Stale closures/state reads if effects aren't cleaned up between interrupted renders, and harder-to-reproduce race conditions in async updates.
 
 ---
 
@@ -546,4 +578,6 @@ Incremental adoption minimizes blast radius and preserves delivery velocity.
 ### Follow-up / Cross Questions
 
 - What metrics would you monitor during rollout?
+  *Short answer:* Crash rate, ANR/hang rate, cold start time, dropped-frame rate, and JS error rate — segmented by New Architecture on/off cohorts.
 - How do you maintain dual-architecture code paths safely?
+  *Short answer:* Abstract behind feature flags, keep clear ownership of migrated vs. unmigrated modules, and run automated tests against both configurations during the transition.
